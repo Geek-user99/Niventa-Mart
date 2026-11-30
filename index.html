@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Niventa Mart – Minimalist Fashion &amp; Heavyweight Apparel</title>
+    <meta
+      name="description"
+      content="Shop premium 350 GSM pullover hoodies, dropshoulder t-shirt combos, and everyday minimalist lifestyle essentials from Niventa Mart across Bangladesh."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Niventa Mart" />
+    <meta property="og:title" content="Niventa Mart – Minimalist Fashion &amp; Heavyweight Apparel" />
+    <meta
+      property="og:description"
+      content="Shop premium 350 GSM pullover hoodies, dropshoulder t-shirt combos, and everyday minimalist lifestyle essentials from Niventa Mart across Bangladesh."
+    />
+    <meta property="og:url" content="https://niventamart.xyz/" />
+    <meta property="og:image" content="/src/assets/images/hero_main_collection_16x9_1796060107446.jpg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Niventa Mart – Minimalist Fashion &amp; Heavyweight Apparel" />
+    <meta
+      name="twitter:description"
+      content="Shop premium 350 GSM pullover hoodies, dropshoulder t-shirt combos, and everyday minimalist lifestyle essentials from Niventa Mart."
+    />
+    <link rel="canonical" href="https://niventamart.xyz/" />
+
+    <!-- PWA & Mobile Icons -->
+    <meta name="theme-color" content="#00875A" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Niventa Admin" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+
+    <!-- Brand Typography: Outfit (Geometric Display) + Plus Jakarta Sans (Body) + Hind Siliguri (Bangla) + JetBrains Mono (Prices/Tabular) -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+
+    <!-- Schema.org Organization & Storefront JSON-LD -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "ClothingStore",
+        "name": "Niventa Mart",
+        "url": "https://niventamart.xyz",
+        "logo": "https://niventamart.xyz/assets/aistudio/Niventa_Mart_Corporate_Logo_4961a905.png",
+        "description": "Minimalist fashion and heavyweight apparel storefront delivering across Bangladesh.",
+        "priceRange": "৳৳",
+        "address": {
+          "@type": "PostalAddress",
+          "addressCountry": "BD"
+        }
+      }
+    </script>
+
+    <!-- GitHub Pages SPA Routing Restore -->
+    <script>
+      (function (l) {
+        if (l.search[1] === '/') {
+          var decoded = l.search
+            .slice(1)
+            .split('&')
+            .map(function (s) {
+              return s.replace(/~and~/g, '&');
+            })
+            .join('?');
+          window.history.replaceState(null, null, l.pathname.slice(0, -1) + decoded + l.hash);
+        }
+      })(window.location);
+    </script>
+  </head>
+  <body class="bg-white text-[#0B0D0C] antialiased selection:bg-[#00875A]/15 selection:text-[#006B47]">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

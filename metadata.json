@@ -1,0 +1,6 @@
+{
+  "name": "Niventa Mart",
+  "description": "Minimalist premium fashion & lifestyle storefront for Niventa Mart with dynamic catalog, cash-on-delivery checkout, supplier sync, and mobile PWA admin console.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
