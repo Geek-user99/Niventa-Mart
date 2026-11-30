@@ -1244,10 +1244,15 @@ async function startServer() {
               code.includes('transport.connect(createHMRHandler(handleMessage))')
             ) {
               return {
-                code: code.replace(
-                  'transport.connect(createHMRHandler(handleMessage));',
-                  '/* HMR WebSocket disabled in preview */'
-                ),
+                code: code
+                  .replace(
+                    'transport.connect(createHMRHandler(handleMessage));',
+                    '/* HMR WebSocket disabled in preview */'
+                  )
+                  .replace(
+                    'else throw new SendBeforeConnectError("send was called before connect");',
+                    'else return;'
+                  ),
                 map: null,
               };
             }
