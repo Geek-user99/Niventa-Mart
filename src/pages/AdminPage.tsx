@@ -45,6 +45,7 @@ import type {
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { SeoHead } from '../components/SeoHead';
 import { useStore } from '../context/StoreContext';
+import { resolveAssetUrl } from '../lib/assets';
 
 type AdminTab =
   | 'overview'
@@ -421,7 +422,7 @@ export const AdminPage: React.FC = () => {
           <div className="w-full max-w-md rounded-xl border border-[#E4E7E5] bg-white p-7 sm:p-8">
             <div className="flex items-center justify-between gap-4 mb-6">
               <img
-                src="/assets/aistudio/Niventa_Mart_Corporate_Logo_4961a905.png"
+                src={resolveAssetUrl('/assets/aistudio/Niventa_Mart_Corporate_Logo_4961a905.png')}
                 alt="Niventa Mart"
                 className="h-8 w-auto object-contain"
               />
@@ -529,7 +530,7 @@ export const AdminPage: React.FC = () => {
           <div className="flex items-center gap-3 min-w-0">
             <Link to="/" className="shrink-0">
               <img
-                src="/assets/aistudio/Niventa_Mart_Corporate_Logo_4961a905.png"
+                src={resolveAssetUrl('/assets/aistudio/Niventa_Mart_Corporate_Logo_4961a905.png')}
                 alt="Niventa Mart"
                 className="h-7 w-auto object-contain"
               />
@@ -935,7 +936,7 @@ export const AdminPage: React.FC = () => {
                           >
                             <div className="flex items-start gap-4 min-w-0">
                               <img
-                                src={product.images[0] || ''}
+                                src={resolveAssetUrl(product.images[0] || '')}
                                 alt={product.name}
                                 referrerPolicy="no-referrer"
                                 className="h-16 w-20 rounded-lg object-cover bg-[#F8F9F8] border border-[#E4E7E5] shrink-0"

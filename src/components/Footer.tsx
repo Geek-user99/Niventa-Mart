@@ -1,6 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { useStore } from '../context/StoreContext';
+import { resolveAssetUrl } from '../lib/assets';
 
 export const Footer: React.FC = () => {
   const { settings } = useStore();
@@ -18,7 +19,7 @@ export const Footer: React.FC = () => {
               aria-label="Niventa Mart Home"
             >
               <img
-                src="/assets/niventa-n-monogram.png"
+                src={resolveAssetUrl('/assets/niventa-n-monogram.png')}
                 alt="Niventa Mart Emblem"
                 className="h-10 sm:h-11 w-auto object-contain shrink-0"
               />

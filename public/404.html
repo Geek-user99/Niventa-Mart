@@ -4,9 +4,9 @@
     <meta charset="utf-8" />
     <title>Niventa Mart</title>
     <script>
-      // Single Page App redirect for GitHub Pages custom domain (keep 0 path segments)
-      var pathSegmentsToKeep = 0;
+      // Single Page App redirect: keep 1 segment on github.io/<repo>/ or 0 on custom domain
       var l = window.location;
+      var pathSegmentsToKeep = l.hostname.endsWith('github.io') ? 1 : 0;
       l.replace(
         l.protocol +
           '//' +

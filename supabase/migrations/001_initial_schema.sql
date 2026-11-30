@@ -313,3 +313,9 @@ create trigger trg_orders_updated_at before update on public.orders
 
 -- Initial Site Settings Row
 insert into public.site_settings (id) values (1) on conflict (id) do nothing;
+
+-- Schema & Table Privileges (RLS policies below still enforce strict access control)
+grant usage on schema public to anon, authenticated;
+grant select on public.site_settings, public.products, public.banners, public.customer_reviews to anon, authenticated;
+grant select, insert, update, delete on public.products, public.product_supplier_costs, public.banners, public.site_settings, public.orders, public.order_items, public.customer_reviews, public.push_subscriptions, public.notification_logs, public.admin_users to authenticated;
+grant execute on function public.is_admin() to anon, authenticated;

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Shirt } from 'lucide-react';
+import { resolveAssetUrl } from '../lib/assets';
 
 interface SafeImageProps {
   src?: string | null;
@@ -15,8 +16,9 @@ export const SafeImage: React.FC<SafeImageProps> = ({
   loading = 'lazy',
 }) => {
   const [failed, setFailed] = useState(false);
+  const resolvedSrc = resolveAssetUrl(src);
 
-  if (!src || failed) {
+  if (!resolvedSrc || failed) {
     return (
       <div
         className={`flex flex-col items-center justify-center bg-[#F1F3F2] text-[#525855] px-4 text-center ${className}`}
@@ -31,7 +33,7 @@ export const SafeImage: React.FC<SafeImageProps> = ({
 
   return (
     <img
-      src={src}
+      src={resolvedSrc}
       alt={alt}
       loading={loading}
       referrerPolicy="no-referrer"

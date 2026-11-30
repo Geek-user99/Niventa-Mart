@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { SafeImage } from './SafeImage';
+import { resolveAssetUrl } from '../lib/assets';
 
 export const HeroCarousel: React.FC = () => {
   const { banners } = useStore();
@@ -33,7 +34,7 @@ export const HeroCarousel: React.FC = () => {
           className="aspect-video w-full rounded-md border border-[#E4E7E5] bg-[#F8F9F8] flex items-center justify-center p-8"
         >
           <img
-            src="/assets/niventa-stacked-logo.png"
+            src={resolveAssetUrl('/assets/niventa-stacked-logo.png')}
             alt="Niventa Mart"
             className="w-40 sm:w-56 h-auto object-contain"
           />
@@ -78,7 +79,7 @@ export const HeroCarousel: React.FC = () => {
                 {banner.showOverlayText && (
                   <div className="pointer-events-none absolute right-[5.5%] top-1/2 -translate-y-1/2 w-[21%] select-none">
                     <img
-                      src="/assets/niventa-stacked-logo.png"
+                      src={resolveAssetUrl('/assets/niventa-stacked-logo.png')}
                       alt=""
                       aria-hidden="true"
                       className="w-full h-auto object-contain"

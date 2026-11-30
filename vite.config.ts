@@ -6,7 +6,11 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const rawBase = process.env.VITE_BASE_PATH || '/';
+  const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+
   return {
+    base,
     plugins: [
       react(),
       tailwindcss(),
@@ -19,7 +23,7 @@ export default defineConfig(() => {
           'sw-push.js',
         ],
         manifest: {
-          id: '/admin',
+          id: `${base}admin`,
           name: 'Niventa Mart Admin',
           short_name: 'Niventa',
           description:
@@ -27,23 +31,23 @@ export default defineConfig(() => {
           theme_color: '#00875A',
           background_color: '#FFFFFF',
           display: 'standalone',
-          start_url: '/admin',
-          scope: '/',
+          start_url: `${base}admin`,
+          scope: base,
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: `${base}pwa-192x192.png`,
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: `${base}pwa-512x512.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: `${base}pwa-maskable-512x512.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -51,8 +55,8 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          importScripts: ['/sw-push.js'],
-          navigateFallback: '/index.html',
+          importScripts: [`${base}sw-push.js`],
+          navigateFallback: `${base}index.html`,
           navigateFallbackDenylist: [/^\/api\//],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           runtimeCaching: [

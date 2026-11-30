@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Menu, Search, ShoppingBag, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { resolveAssetUrl } from '../lib/assets';
 
 export const Header: React.FC = () => {
   const { cartCount, setIsCartOpen, isSearchOpen, setIsSearchOpen, products } = useStore();
@@ -46,7 +47,7 @@ export const Header: React.FC = () => {
           aria-label="Niventa Mart Home"
         >
           <img
-            src="/assets/aistudio/Niventa_Mart_Corporate_Logo_4961a905.png"
+            src={resolveAssetUrl('/assets/aistudio/Niventa_Mart_Corporate_Logo_4961a905.png')}
             alt="Niventa Mart"
             className="h-11 sm:h-14 w-auto object-contain"
           />
@@ -145,7 +146,7 @@ export const Header: React.FC = () => {
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <img
-                        src={item.images[0]}
+                        src={resolveAssetUrl(item.images[0])}
                         alt={item.name}
                         referrerPolicy="no-referrer"
                         className="h-10 w-10 rounded object-cover bg-[#F8F9F8] shrink-0"
