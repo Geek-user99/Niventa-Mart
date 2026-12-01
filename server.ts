@@ -82,9 +82,32 @@ interface StoredSettings {
   announcementSpeedSeconds: number;
   deliveryInsideDhaka: number;
   deliveryOutsideDhaka: number;
+  deliveryChargeEnabled: boolean;
   deliveryChargePaidByCustomer: boolean;
+  socialLinks: {
+    facebook: string;
+    instagram: string;
+    tiktok: string;
+    youtube: string;
+  };
+  orderBumpEnabled: boolean;
+  orderBumpTitle: string;
+  orderBumpOfferType: 'fixed_discount' | 'percent_discount' | 'free_delivery';
+  orderBumpDiscountValue: number;
+  orderBumpProductIds: string[];
   showSampleReviews: boolean;
   autoDispatchSupplier: boolean;
+}
+
+interface StoredCoupon {
+  id: string;
+  code: string;
+  discountType: 'fixed' | 'percent' | 'free_delivery';
+  discountValue: number;
+  minOrderAmount: number;
+  isActive: boolean;
+  expiresAt?: string | null;
+  createdAt: string;
 }
 
 interface StoredReview {
@@ -111,6 +134,11 @@ interface StoredOrder {
   deliveryZone: 'inside_dhaka' | 'outside_dhaka';
   subtotal: number;
   deliveryCharge: number;
+  couponCode?: string | null;
+  couponDiscount?: number;
+  orderBumpApplied?: boolean;
+  orderBumpDiscount?: number;
+  discountTotal?: number;
   totalAmount: number;
   status: 'pending' | 'confirmed' | 'processing' | 'shipped' | 'delivered' | 'cancelled';
   supplierSyncStatus: string;
@@ -145,6 +173,7 @@ interface StoreData {
   banners: StoredBanner[];
   products: StoredProduct[];
   reviews: StoredReview[];
+  coupons?: StoredCoupon[];
   orders: StoredOrder[];
   pushSubscriptions: StoredPushSub[];
   notifiedOrderIds: string[];
@@ -162,7 +191,19 @@ function getInitialStoreData(): StoreData {
       announcementSpeedSeconds: 26,
       deliveryInsideDhaka: 70,
       deliveryOutsideDhaka: 130,
+      deliveryChargeEnabled: true,
       deliveryChargePaidByCustomer: true,
+      socialLinks: {
+        facebook: '',
+        instagram: '',
+        tiktok: '',
+        youtube: '',
+      },
+      orderBumpEnabled: true,
+      orderBumpTitle: 'Add an essential item below to unlock ৳100 Combo Discount!',
+      orderBumpOfferType: 'fixed_discount',
+      orderBumpDiscountValue: 100,
+      orderBumpProductIds: ['prod-dropshoulder-tee', 'prod-solid-hoodie-350'],
       showSampleReviews: true,
       autoDispatchSupplier: true,
     },
@@ -365,6 +406,7 @@ function getInitialStoreData(): StoreData {
         isPublished: true,
       },
     ],
+    coupons: [],
     orders: [],
     pushSubscriptions: [],
     notifiedOrderIds: [],
@@ -379,7 +421,24 @@ function loadStore(): StoreData {
     return initial;
   }
   try {
-    return JSON.parse(fs.readFileSync(STORE_FILE, 'utf-8')) as StoreData;
+    const parsed = JSON.parse(fs.readFileSync(STORE_FILE, 'utf-8')) as StoreData;
+    const defaults = getInitialStoreData();
+    return {
+      ...defaults,
+      ...parsed,
+      settings: {
+        ...defaults.settings,
+        ...(parsed.settings || {}),
+        socialLinks: {
+          ...defaults.settings.socialLinks,
+          ...(parsed.settings?.socialLinks || {}),
+        },
+        orderBumpProductIds: Array.isArray(parsed.settings?.orderBumpProductIds)
+          ? parsed.settings.orderBumpProductIds
+          : defaults.settings.orderBumpProductIds,
+      },
+      coupons: Array.isArray(parsed.coupons) ? parsed.coupons : [],
+    };
   } catch {
     const initial = getInitialStoreData();
     fs.writeFileSync(STORE_FILE, JSON.stringify(initial, null, 2));
@@ -600,6 +659,7 @@ async function startServer() {
     const customerArea = sanitizeText(body.customerArea, 80);
     const customerAddress = sanitizeText(body.customerAddress, 300);
     const customerNote = sanitizeText(body.customerNote, 240);
+    const requestedCouponCode = sanitizeText(body.couponCode, 40).toUpperCase();
     const items = Array.isArray(body.items) ? body.items : [];
 
     if (!customerName || customerName.length < 2) {
@@ -621,12 +681,16 @@ async function startServer() {
 
     const isInsideDhaka = customerDistrict.toLowerCase() === 'dhaka';
     const deliveryZone = isInsideDhaka ? 'inside_dhaka' : 'outside_dhaka';
-    const deliveryCharge = isInsideDhaka
-      ? Number(store.settings.deliveryInsideDhaka)
-      : Number(store.settings.deliveryOutsideDhaka);
+    const baseDeliveryCharge =
+      store.settings.deliveryChargeEnabled !== false
+        ? isInsideDhaka
+          ? Number(store.settings.deliveryInsideDhaka)
+          : Number(store.settings.deliveryOutsideDhaka)
+        : 0;
 
     // Authoritative server-side price calculation (never trusts frontend price/total)
     let subtotal = 0;
+    let totalQty = 0;
     const verifiedItems: StoredOrder['items'] = [];
 
     for (const rawItem of items) {
@@ -644,6 +708,7 @@ async function startServer() {
       const unitPrice = Number(product.sellingPrice);
       const lineTotal = unitPrice * qty;
       subtotal += lineTotal;
+      totalQty += qty;
 
       verifiedItems.push({
         productId: product.id,
@@ -657,7 +722,63 @@ async function startServer() {
       });
     }
 
-    const totalAmount = subtotal + deliveryCharge;
+    // Order Bump evaluation
+    let orderBumpApplied = false;
+    let orderBumpDiscount = 0;
+    let bumpFreeDelivery = false;
+    const bumpIds = Array.isArray(store.settings.orderBumpProductIds)
+      ? store.settings.orderBumpProductIds
+      : [];
+    const hasBumpItem = verifiedItems.some((vi) => vi.productId && bumpIds.includes(vi.productId));
+
+    if (store.settings.orderBumpEnabled && hasBumpItem && totalQty >= 2) {
+      orderBumpApplied = true;
+      const val = Math.max(0, Number(store.settings.orderBumpDiscountValue || 0));
+      if (store.settings.orderBumpOfferType === 'fixed_discount') {
+        orderBumpDiscount = Math.min(subtotal, val);
+      } else if (store.settings.orderBumpOfferType === 'percent_discount') {
+        orderBumpDiscount = Math.min(subtotal, Math.round(subtotal * (val / 100)));
+      } else if (store.settings.orderBumpOfferType === 'free_delivery') {
+        bumpFreeDelivery = true;
+      }
+    }
+
+    // Coupon evaluation
+    let appliedCouponCode: string | null = null;
+    let couponDiscount = 0;
+    let couponFreeDelivery = false;
+    if (requestedCouponCode) {
+      const coupon = (store.coupons || []).find(
+        (c) => c.code.toUpperCase() === requestedCouponCode && c.isActive
+      );
+      if (!coupon) {
+        res.status(400).json({ error: `Coupon "${requestedCouponCode}" is invalid or inactive.` });
+        return;
+      }
+      if (coupon.expiresAt && new Date(coupon.expiresAt).getTime() < Date.now()) {
+        res.status(400).json({ error: `Coupon "${requestedCouponCode}" has expired.` });
+        return;
+      }
+      if (subtotal < coupon.minOrderAmount) {
+        res.status(400).json({
+          error: `Coupon "${requestedCouponCode}" requires a minimum subtotal of ৳${coupon.minOrderAmount}.`,
+        });
+        return;
+      }
+      appliedCouponCode = coupon.code;
+      const remaining = Math.max(0, subtotal - orderBumpDiscount);
+      if (coupon.discountType === 'fixed') {
+        couponDiscount = Math.min(remaining, coupon.discountValue);
+      } else if (coupon.discountType === 'percent') {
+        couponDiscount = Math.min(remaining, Math.round(remaining * (coupon.discountValue / 100)));
+      } else if (coupon.discountType === 'free_delivery') {
+        couponFreeDelivery = true;
+      }
+    }
+
+    const discountTotal = orderBumpDiscount + couponDiscount;
+    const deliveryCharge = bumpFreeDelivery || couponFreeDelivery ? 0 : baseDeliveryCharge;
+    const totalAmount = Math.max(0, subtotal - discountTotal) + deliveryCharge;
     const orderNumber = `NM-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
 
     const newOrder: StoredOrder = {
@@ -673,6 +794,11 @@ async function startServer() {
       deliveryZone,
       subtotal,
       deliveryCharge,
+      couponCode: appliedCouponCode,
+      couponDiscount,
+      orderBumpApplied,
+      orderBumpDiscount,
+      discountTotal,
       totalAmount,
       status: 'pending',
       supplierSyncStatus: 'manual_pending',
@@ -751,6 +877,11 @@ async function startServer() {
         status: newOrder.status,
         subtotal: newOrder.subtotal,
         deliveryCharge: newOrder.deliveryCharge,
+        couponCode: newOrder.couponCode,
+        couponDiscount: newOrder.couponDiscount,
+        orderBumpApplied: newOrder.orderBumpApplied,
+        orderBumpDiscount: newOrder.orderBumpDiscount,
+        discountTotal: newOrder.discountTotal,
         totalAmount: newOrder.totalAmount,
         deliveryZone: newOrder.deliveryZone,
         createdAt: newOrder.createdAt,
@@ -764,6 +895,32 @@ async function startServer() {
         })),
       },
     });
+  });
+
+  app.get('/api/storefront/validate-coupon', (req, res) => {
+    const code = sanitizeText(req.query.code, 40).toUpperCase();
+    const subtotal = Number(req.query.subtotal || 0);
+    if (!code) {
+      res.status(400).json({ error: 'Please enter a coupon code.' });
+      return;
+    }
+    const store = loadStore();
+    const coupon = (store.coupons || []).find((c) => c.code.toUpperCase() === code && c.isActive);
+    if (!coupon) {
+      res.status(404).json({ error: `Coupon "${code}" is invalid or inactive.` });
+      return;
+    }
+    if (coupon.expiresAt && new Date(coupon.expiresAt).getTime() < Date.now()) {
+      res.status(400).json({ error: `Coupon "${code}" has expired.` });
+      return;
+    }
+    if (subtotal < coupon.minOrderAmount) {
+      res.status(400).json({
+        error: `Minimum order of ৳${coupon.minOrderAmount.toLocaleString()} required for "${code}".`,
+      });
+      return;
+    }
+    res.json({ coupon });
   });
 
   app.get('/api/storefront/track', (req, res) => {
@@ -873,6 +1030,7 @@ async function startServer() {
       products: [...store.products].sort((a, b) => a.displayOrder - b.displayOrder),
       orders: store.orders,
       reviews: store.reviews,
+      coupons: store.coupons || [],
       vapidPublicKey: VAPID_PUBLIC_KEY,
       supplierKeyConfigured: Boolean(process.env.BUSINESS_KORO_API_KEY),
       pushSubscriptionCount: store.pushSubscriptions.filter((s) => s.enabled).length,
@@ -882,6 +1040,13 @@ async function startServer() {
   app.put('/api/admin/settings', requireAdmin, (req, res) => {
     const store = loadStore();
     const b = req.body || {};
+    const rawSocial = (b.socialLinks as Record<string, unknown> | undefined) || {};
+    const rawOffer = String(b.orderBumpOfferType ?? store.settings.orderBumpOfferType);
+    const offerType: StoredSettings['orderBumpOfferType'] =
+      rawOffer === 'percent_discount' || rawOffer === 'free_delivery'
+        ? rawOffer
+        : 'fixed_discount';
+
     store.settings = {
       storeName: sanitizeText(b.storeName ?? store.settings.storeName, 80) || 'Niventa Mart',
       supportEmail: sanitizeText(b.supportEmail ?? store.settings.supportEmail, 120),
@@ -894,14 +1059,82 @@ async function startServer() {
       ),
       deliveryInsideDhaka: Math.max(0, Number(b.deliveryInsideDhaka ?? store.settings.deliveryInsideDhaka)),
       deliveryOutsideDhaka: Math.max(0, Number(b.deliveryOutsideDhaka ?? store.settings.deliveryOutsideDhaka)),
+      deliveryChargeEnabled: Boolean(b.deliveryChargeEnabled ?? store.settings.deliveryChargeEnabled),
       deliveryChargePaidByCustomer: Boolean(
         b.deliveryChargePaidByCustomer ?? store.settings.deliveryChargePaidByCustomer
       ),
+      socialLinks: {
+        facebook: sanitizeText(rawSocial.facebook ?? store.settings.socialLinks.facebook, 250),
+        instagram: sanitizeText(rawSocial.instagram ?? store.settings.socialLinks.instagram, 250),
+        tiktok: sanitizeText(rawSocial.tiktok ?? store.settings.socialLinks.tiktok, 250),
+        youtube: sanitizeText(rawSocial.youtube ?? store.settings.socialLinks.youtube, 250),
+      },
+      orderBumpEnabled: Boolean(b.orderBumpEnabled ?? store.settings.orderBumpEnabled),
+      orderBumpTitle:
+        sanitizeText(b.orderBumpTitle ?? store.settings.orderBumpTitle, 180) ||
+        'Add one of these items together to unlock a special offer!',
+      orderBumpOfferType: offerType,
+      orderBumpDiscountValue: Math.max(
+        0,
+        Number(b.orderBumpDiscountValue ?? store.settings.orderBumpDiscountValue)
+      ),
+      orderBumpProductIds: Array.isArray(b.orderBumpProductIds)
+        ? b.orderBumpProductIds.map((id: unknown) => String(id)).slice(0, 3)
+        : store.settings.orderBumpProductIds,
       showSampleReviews: Boolean(b.showSampleReviews ?? store.settings.showSampleReviews),
       autoDispatchSupplier: Boolean(b.autoDispatchSupplier ?? store.settings.autoDispatchSupplier),
     };
     saveStore(store);
     res.json({ settings: store.settings });
+  });
+
+  app.post('/api/admin/coupons', requireAdmin, (req, res) => {
+    const store = loadStore();
+    const b = req.body || {};
+    const code = sanitizeText(b.code, 40).toUpperCase();
+    if (!code) {
+      res.status(400).json({ error: 'Coupon code is required.' });
+      return;
+    }
+    const existing = (store.coupons || []).some((c) => c.code.toUpperCase() === code);
+    if (existing) {
+      res.status(409).json({ error: `Coupon "${code}" already exists.` });
+      return;
+    }
+    const discountType =
+      b.discountType === 'percent' || b.discountType === 'free_delivery' ? b.discountType : 'fixed';
+    const coupon: StoredCoupon = {
+      id: crypto.randomUUID(),
+      code,
+      discountType,
+      discountValue: Math.max(0, Number(b.discountValue || 0)),
+      minOrderAmount: Math.max(0, Number(b.minOrderAmount || 0)),
+      isActive: b.isActive !== false,
+      expiresAt: b.expiresAt ? String(b.expiresAt) : null,
+      createdAt: new Date().toISOString(),
+    };
+    store.coupons = [coupon, ...(store.coupons || [])];
+    saveStore(store);
+    res.status(201).json({ coupon });
+  });
+
+  app.put('/api/admin/coupons/:id', requireAdmin, (req, res) => {
+    const store = loadStore();
+    const coupon = (store.coupons || []).find((c) => c.id === req.params.id);
+    if (!coupon) {
+      res.status(404).json({ error: 'Coupon not found.' });
+      return;
+    }
+    coupon.isActive = Boolean(req.body?.isActive);
+    saveStore(store);
+    res.json({ coupon });
+  });
+
+  app.delete('/api/admin/coupons/:id', requireAdmin, (req, res) => {
+    const store = loadStore();
+    store.coupons = (store.coupons || []).filter((c) => c.id !== req.params.id);
+    saveStore(store);
+    res.json({ success: true });
   });
 
   app.post('/api/admin/banners', requireAdmin, (req, res) => {
@@ -1018,7 +1251,20 @@ async function startServer() {
       }
 
       const payload = await apiRes.json();
-      const supplierProducts = Array.isArray(payload?.data) ? payload.data : [];
+      const supplierProducts = Array.isArray(payload?.data)
+        ? payload.data
+        : Array.isArray(payload?.products)
+        ? payload.products
+        : Array.isArray(payload)
+        ? payload
+        : [];
+      if (supplierProducts.length === 0) {
+        res.status(422).json({
+          error: 'Business Koro returned 0 products. Check your Business Koro catalog and API key.',
+        });
+        return;
+      }
+
       const store = loadStore();
 
       if (payload?.deliveryCharges) {
@@ -1031,18 +1277,19 @@ async function startServer() {
       const nowIso = new Date().toISOString();
 
       for (const sp of supplierProducts) {
-        const supplierId = String(sp.id);
+        const supplierId = String(sp.id || sp._id || '');
+        if (!supplierId) continue;
         const existingIdx = store.products.findIndex((p) => p.supplierProductId === supplierId);
-        const suggested = Number(sp.suggestedPrice || 0);
+        const suggested = Number(sp.suggestedPrice || sp.sellingPrice || 0);
         const minCustPays = Number(sp.minimumSellingPrice?.customerPaysDelivery || 0);
-        const safeSelling = Math.max(suggested, minCustPays);
+        const safeSelling = Math.max(suggested, minCustPays, 0);
 
         if (existingIdx >= 0) {
           const cur = store.products[existingIdx];
           store.products[existingIdx] = {
             ...cur,
             images: Array.isArray(sp.images) && sp.images.length > 0 ? sp.images : cur.images,
-            inStock: Boolean(sp.inStock),
+            inStock: sp.inStock !== undefined ? Boolean(sp.inStock) : true,
             variants: Array.isArray(sp.variants) ? sp.variants : cur.variants,
             costPrice: Number(sp.costPrice || 0),
             packagingCost: Number(sp.packagingCost || 0),
@@ -1057,16 +1304,16 @@ async function startServer() {
           store.products.push({
             id: crypto.randomUUID(),
             supplierProductId: supplierId,
-            slug: slugify(String(sp.name || 'item'), supplierId.slice(0, 6)),
+            slug: `${slugify(String(sp.name || 'item'), supplierId)}-${supplierId.slice(-6)}`,
             name: String(sp.name || 'Supplier Product'),
-            category: 'Catalog',
+            category: typeof sp.category === 'string' && sp.category.trim() ? sp.category.trim() : 'Catalog',
             description: String(sp.description || ''),
             images: Array.isArray(sp.images) ? sp.images : [],
             sellingPrice: safeSelling,
             compareAtPrice: null,
-            inStock: Boolean(sp.inStock),
+            inStock: sp.inStock !== undefined ? Boolean(sp.inStock) : true,
             variants: Array.isArray(sp.variants) ? sp.variants : [],
-            isPublished: false,
+            isPublished: true,
             isFeatured: false,
             displayOrder: store.products.length + 1,
             lastSyncedAt: nowIso,

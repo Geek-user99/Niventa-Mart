@@ -2,7 +2,10 @@ import { SUPABASE_ANON_KEY, SUPABASE_URL, isSupabaseConfigured, supabase } from 
 import type {
   AdminProduct,
   Banner,
+  Coupon,
+  CouponDiscountType,
   CustomerReview,
+  OrderBumpOfferType,
   OrderRecord,
   OrderStatus,
   Product,
@@ -25,6 +28,7 @@ export interface CheckoutPayload {
   customerArea: string;
   customerAddress: string;
   customerNote?: string;
+  couponCode?: string | null;
   items: Array<{
     productId: string;
     selectedColor: string | null;
@@ -38,6 +42,11 @@ export interface OrderConfirmation {
   status: OrderStatus;
   subtotal: number;
   deliveryCharge: number;
+  couponCode?: string | null;
+  couponDiscount?: number;
+  orderBumpApplied?: boolean;
+  orderBumpDiscount?: number;
+  discountTotal?: number;
   totalAmount: number;
   deliveryZone: 'inside_dhaka' | 'outside_dhaka';
   createdAt: string;
@@ -95,6 +104,16 @@ function mapBannerRow(row: Record<string, unknown>): Banner {
 }
 
 function mapSettingsRow(row: Record<string, unknown>): SiteSettings {
+  const rawSocial = (row.social_links as Record<string, unknown> | undefined) || {};
+  const rawBumpIds = Array.isArray(row.order_bump_product_ids)
+    ? (row.order_bump_product_ids as unknown[]).map((id) => String(id))
+    : [];
+  const rawOfferType = String(row.order_bump_offer_type || 'fixed_discount');
+  const orderBumpOfferType: OrderBumpOfferType =
+    rawOfferType === 'percent_discount' || rawOfferType === 'free_delivery'
+      ? rawOfferType
+      : 'fixed_discount';
+
   return {
     storeName: String(row.store_name || 'Niventa Mart'),
     supportEmail: String(row.support_email || 'support@niventamart.xyz'),
@@ -104,9 +123,39 @@ function mapSettingsRow(row: Record<string, unknown>): SiteSettings {
     announcementSpeedSeconds: Number(row.announcement_speed_seconds || 26),
     deliveryInsideDhaka: Number(row.delivery_inside_dhaka ?? 70),
     deliveryOutsideDhaka: Number(row.delivery_outside_dhaka ?? 130),
+    deliveryChargeEnabled: row.delivery_charge_enabled !== false,
     deliveryChargePaidByCustomer: Boolean(row.delivery_charge_paid_by_customer ?? true),
+    socialLinks: {
+      facebook: String(rawSocial.facebook || ''),
+      instagram: String(rawSocial.instagram || ''),
+      tiktok: String(rawSocial.tiktok || ''),
+      youtube: String(rawSocial.youtube || ''),
+    },
+    orderBumpEnabled: Boolean(row.order_bump_enabled ?? false),
+    orderBumpTitle: String(
+      row.order_bump_title || 'Add one of these items together to unlock a special offer!'
+    ),
+    orderBumpOfferType,
+    orderBumpDiscountValue: Number(row.order_bump_discount_value ?? 100),
+    orderBumpProductIds: rawBumpIds,
     showSampleReviews: Boolean(row.show_sample_reviews ?? true),
     autoDispatchSupplier: Boolean(row.auto_dispatch_supplier ?? true),
+  };
+}
+
+function mapCouponRow(row: Record<string, unknown>): Coupon {
+  const rawType = String(row.discount_type || 'fixed');
+  const discountType: CouponDiscountType =
+    rawType === 'percent' || rawType === 'free_delivery' ? rawType : 'fixed';
+  return {
+    id: String(row.id),
+    code: String(row.code),
+    discountType,
+    discountValue: Number(row.discount_value || 0),
+    minOrderAmount: Number(row.min_order_amount || 0),
+    isActive: Boolean(row.is_active),
+    expiresAt: row.expires_at ? String(row.expires_at) : null,
+    createdAt: row.created_at ? String(row.created_at) : undefined,
   };
 }
 
@@ -324,7 +373,19 @@ export async function fetchStorefrontBootstrap(): Promise<StorefrontBootstrap> {
           announcementSpeedSeconds: 26,
           deliveryInsideDhaka: 70,
           deliveryOutsideDhaka: 130,
+          deliveryChargeEnabled: true,
           deliveryChargePaidByCustomer: true,
+          socialLinks: {
+            facebook: '',
+            instagram: '',
+            tiktok: '',
+            youtube: '',
+          },
+          orderBumpEnabled: false,
+          orderBumpTitle: 'Add one of these items together to unlock a special offer!',
+          orderBumpOfferType: 'fixed_discount' as const,
+          orderBumpDiscountValue: 100,
+          orderBumpProductIds: [],
           showSampleReviews: true,
           autoDispatchSupplier: true,
         };
@@ -399,6 +460,44 @@ export async function trackOrderStatus(orderNumber: string, phone: string) {
   return data.order;
 }
 
+export async function validateCouponCode(code: string, subtotal: number): Promise<Coupon> {
+  const normalized = code.trim().toUpperCase();
+  if (!normalized) {
+    throw new Error('Please enter a coupon code.');
+  }
+
+  if (isSupabaseConfigured && supabase) {
+    const { data, error } = await supabase
+      .from('coupons')
+      .select('*')
+      .eq('code', normalized)
+      .eq('is_active', true)
+      .maybeSingle();
+
+    if (error) {
+      throw new Error(error.message);
+    }
+    if (!data) {
+      throw new Error(`Coupon "${normalized}" is invalid or inactive.`);
+    }
+    const coupon = mapCouponRow(data as Record<string, unknown>);
+    if (coupon.expiresAt && new Date(coupon.expiresAt).getTime() < Date.now()) {
+      throw new Error(`Coupon "${normalized}" has expired.`);
+    }
+    if (subtotal < coupon.minOrderAmount) {
+      throw new Error(`Minimum order of ৳${coupon.minOrderAmount.toLocaleString()} required for "${normalized}".`);
+    }
+    return coupon;
+  }
+
+  const res = await fetch(
+    `/api/storefront/validate-coupon?code=${encodeURIComponent(normalized)}&subtotal=${encodeURIComponent(String(subtotal))}`
+  );
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Invalid coupon code.');
+  return data.coupon as Coupon;
+}
+
 // ------------------------------------------------------------
 // ADMIN API ADAPTER (Supabase Auth + RLS OR Preview Server Auth)
 // ------------------------------------------------------------
@@ -464,12 +563,13 @@ export async function adminFetchDashboard(token: string): Promise<{
   products: AdminProduct[];
   orders: OrderRecord[];
   reviews: CustomerReview[];
+  coupons: Coupon[];
   vapidPublicKey: string;
   supplierKeyConfigured: boolean;
   pushSubscriptionCount: number;
 }> {
   if (isSupabaseConfigured && supabase) {
-    const [settingsRes, bannersRes, productsRes, costsRes, ordersRes, itemsRes, reviewsRes, pushRes] =
+    const [settingsRes, bannersRes, productsRes, costsRes, ordersRes, itemsRes, reviewsRes, pushRes, couponsRes] =
       await Promise.all([
         supabase.from('site_settings').select('*').eq('id', 1).maybeSingle(),
         supabase.from('banners').select('*').order('sort_order', { ascending: true }),
@@ -479,7 +579,18 @@ export async function adminFetchDashboard(token: string): Promise<{
         supabase.from('order_items').select('*'),
         supabase.from('customer_reviews').select('*').order('created_at', { ascending: false }),
         supabase.from('push_subscriptions').select('id, enabled').eq('enabled', true),
+        supabase.from('coupons').select('*').order('created_at', { ascending: false }),
       ]);
+
+    if (settingsRes.error) {
+      throw new Error(`Settings query error: ${settingsRes.error.message}`);
+    }
+    if (productsRes.error) {
+      throw new Error(`Products query error: ${productsRes.error.message}`);
+    }
+    if (ordersRes.error) {
+      throw new Error(`Orders query error: ${ordersRes.error.message}`);
+    }
 
     const costsByProduct = new Map<string, Record<string, unknown>>();
     for (const c of costsRes.data || []) {
@@ -519,6 +630,11 @@ export async function adminFetchDashboard(token: string): Promise<{
         deliveryZone: (row.delivery_zone as 'inside_dhaka' | 'outside_dhaka') || 'inside_dhaka',
         subtotal: Number(row.subtotal),
         deliveryCharge: Number(row.delivery_charge),
+        couponCode: row.coupon_code ? String(row.coupon_code) : null,
+        couponDiscount: Number(row.coupon_discount || 0),
+        orderBumpApplied: Boolean(row.order_bump_applied),
+        orderBumpDiscount: Number(row.order_bump_discount || 0),
+        discountTotal: Number(row.discount_total || 0),
         totalAmount: Number(row.total_amount),
         status: (row.status as OrderStatus) || 'pending',
         supplierSyncStatus: String(row.supplier_sync_status || 'manual_pending'),
@@ -539,6 +655,9 @@ export async function adminFetchDashboard(token: string): Promise<{
       }),
       orders,
       reviews: (reviewsRes.data || []).map((r) => mapReviewRow(r as Record<string, unknown>)),
+      coupons: couponsRes.error
+        ? []
+        : (couponsRes.data || []).map((c) => mapCouponRow(c as Record<string, unknown>)),
       vapidPublicKey: envVapidPublicKey,
       supplierKeyConfigured: true,
       pushSubscriptionCount: (pushRes.data || []).length,
@@ -555,7 +674,7 @@ export async function adminFetchDashboard(token: string): Promise<{
 
 export async function adminUpdateSettings(token: string, settings: SiteSettings) {
   if (isSupabaseConfigured && supabase) {
-    const { error } = await supabase
+    const { data, error } = await supabase
       .from('site_settings')
       .update({
         store_name: settings.storeName,
@@ -566,13 +685,22 @@ export async function adminUpdateSettings(token: string, settings: SiteSettings)
         announcement_speed_seconds: settings.announcementSpeedSeconds,
         delivery_inside_dhaka: settings.deliveryInsideDhaka,
         delivery_outside_dhaka: settings.deliveryOutsideDhaka,
+        delivery_charge_enabled: settings.deliveryChargeEnabled,
         delivery_charge_paid_by_customer: settings.deliveryChargePaidByCustomer,
+        social_links: settings.socialLinks,
+        order_bump_enabled: settings.orderBumpEnabled,
+        order_bump_title: settings.orderBumpTitle,
+        order_bump_offer_type: settings.orderBumpOfferType,
+        order_bump_discount_value: settings.orderBumpDiscountValue,
+        order_bump_product_ids: settings.orderBumpProductIds.slice(0, 3),
         show_sample_reviews: settings.showSampleReviews,
         auto_dispatch_supplier: settings.autoDispatchSupplier,
       })
-      .eq('id', 1);
+      .eq('id', 1)
+      .select('*')
+      .single();
     if (error) throw new Error(error.message);
-    return settings;
+    return mapSettingsRow(data as Record<string, unknown>);
   }
 
   const res = await fetch('/api/admin/settings', {
@@ -583,6 +711,70 @@ export async function adminUpdateSettings(token: string, settings: SiteSettings)
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Failed to save settings.');
   return data.settings as SiteSettings;
+}
+
+export async function adminCreateCoupon(
+  token: string,
+  coupon: Omit<Coupon, 'id' | 'createdAt'>
+): Promise<Coupon> {
+  const cleanCode = coupon.code.trim().toUpperCase();
+  if (!cleanCode) throw new Error('Coupon code is required.');
+
+  if (isSupabaseConfigured && supabase) {
+    const { data, error } = await supabase
+      .from('coupons')
+      .insert({
+        code: cleanCode,
+        discount_type: coupon.discountType,
+        discount_value: coupon.discountValue,
+        min_order_amount: coupon.minOrderAmount,
+        is_active: coupon.isActive,
+        expires_at: coupon.expiresAt || null,
+      })
+      .select('*')
+      .single();
+    if (error) throw new Error(error.message);
+    return mapCouponRow(data as Record<string, unknown>);
+  }
+
+  const res = await fetch('/api/admin/coupons', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ ...coupon, code: cleanCode }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to create coupon.');
+  return data.coupon as Coupon;
+}
+
+export async function adminToggleCoupon(token: string, id: string, isActive: boolean) {
+  if (isSupabaseConfigured && supabase) {
+    const { error } = await supabase.from('coupons').update({ is_active: isActive }).eq('id', id);
+    if (error) throw new Error(error.message);
+    return;
+  }
+
+  const res = await fetch(`/api/admin/coupons/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ isActive }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to update coupon.');
+}
+
+export async function adminDeleteCoupon(token: string, id: string) {
+  if (isSupabaseConfigured && supabase) {
+    const { error } = await supabase.from('coupons').delete().eq('id', id);
+    if (error) throw new Error(error.message);
+    return;
+  }
+
+  const res = await fetch(`/api/admin/coupons/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error('Failed to delete coupon.');
 }
 
 export async function adminUpdateProduct(
@@ -628,8 +820,10 @@ export async function adminSyncSupplier(token: string) {
         apikey: SUPABASE_ANON_KEY,
       },
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Supplier sync failed.');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `Supplier sync failed (${res.status}).`);
+    }
     return data;
   }
 

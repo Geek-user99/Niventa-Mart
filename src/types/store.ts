@@ -43,6 +43,28 @@ export interface Banner {
   showOverlayText: boolean;
 }
 
+export interface SocialLinks {
+  facebook: string;
+  instagram: string;
+  tiktok: string;
+  youtube: string;
+}
+
+export type OrderBumpOfferType = 'fixed_discount' | 'percent_discount' | 'free_delivery';
+
+export type CouponDiscountType = 'fixed' | 'percent' | 'free_delivery';
+
+export interface Coupon {
+  id: string;
+  code: string;
+  discountType: CouponDiscountType;
+  discountValue: number;
+  minOrderAmount: number;
+  isActive: boolean;
+  expiresAt?: string | null;
+  createdAt?: string;
+}
+
 export interface SiteSettings {
   storeName: string;
   supportEmail: string;
@@ -52,7 +74,14 @@ export interface SiteSettings {
   announcementSpeedSeconds: number;
   deliveryInsideDhaka: number;
   deliveryOutsideDhaka: number;
+  deliveryChargeEnabled: boolean;
   deliveryChargePaidByCustomer: boolean;
+  socialLinks: SocialLinks;
+  orderBumpEnabled: boolean;
+  orderBumpTitle: string;
+  orderBumpOfferType: OrderBumpOfferType;
+  orderBumpDiscountValue: number;
+  orderBumpProductIds: string[];
   showSampleReviews: boolean;
   autoDispatchSupplier: boolean;
 }
@@ -111,6 +140,11 @@ export interface OrderRecord {
   deliveryZone: 'inside_dhaka' | 'outside_dhaka';
   subtotal: number;
   deliveryCharge: number;
+  couponCode?: string | null;
+  couponDiscount?: number;
+  orderBumpApplied?: boolean;
+  orderBumpDiscount?: number;
+  discountTotal?: number;
   totalAmount: number;
   status: OrderStatus;
   supplierSyncStatus: string;

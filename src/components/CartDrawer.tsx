@@ -170,7 +170,13 @@ export const CartDrawer: React.FC = () => {
               <div className="flex items-center justify-between text-xs text-[#525855]">
                 <span>Delivery Charge</span>
                 <span className="font-mono tabular-nums">
-                  ৳{settings.deliveryInsideDhaka} (Dhaka) / ৳{settings.deliveryOutsideDhaka} (Outside)
+                  {settings.deliveryChargeEnabled ? (
+                    <>
+                      ৳{settings.deliveryInsideDhaka} (Dhaka) / ৳{settings.deliveryOutsideDhaka} (Outside)
+                    </>
+                  ) : (
+                    <span className="font-semibold text-[#00875A]">Free Delivery</span>
+                  )}
                 </span>
               </div>
             </div>

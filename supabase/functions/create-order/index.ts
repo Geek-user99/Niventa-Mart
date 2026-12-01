@@ -1,6 +1,6 @@
 // Supabase Edge Function: create-order
-// Validates input, computes authoritative prices & delivery from DB, enforces rate limits,
-// dispatches to Business Koro API when configured, and triggers admin Web Push notifications.
+// Validates input, computes authoritative prices, delivery ON/OFF, coupons, and order bump offers from DB,
+// enforces rate limits, dispatches to Business Koro API when configured, and triggers admin Web Push alerts.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
@@ -56,6 +56,7 @@ Deno.serve(async (req) => {
     const customerArea = sanitizeText(body.customerArea, 80);
     const customerAddress = sanitizeText(body.customerAddress, 300);
     const customerNote = sanitizeText(body.customerNote, 240);
+    const requestedCouponCode = sanitizeText(body.couponCode, 40).toUpperCase();
     const items = Array.isArray(body.items) ? body.items : [];
 
     if (!customerName || customerName.length < 2) {
@@ -89,12 +90,16 @@ Deno.serve(async (req) => {
     const { data: settings } = await adminClient.from('site_settings').select('*').eq('id', 1).single();
     const isInsideDhaka = customerDistrict.toLowerCase() === 'dhaka';
     const deliveryZone = isInsideDhaka ? 'inside_dhaka' : 'outside_dhaka';
-    const deliveryCharge = isInsideDhaka
-      ? Number(settings?.delivery_inside_dhaka ?? 70)
-      : Number(settings?.delivery_outside_dhaka ?? 130);
+    const deliveryChargeEnabled = settings?.delivery_charge_enabled !== false;
+    const baseDeliveryCharge = deliveryChargeEnabled
+      ? isInsideDhaka
+        ? Number(settings?.delivery_inside_dhaka ?? 70)
+        : Number(settings?.delivery_outside_dhaka ?? 130)
+      : 0;
 
     // Verify products and compute authoritative subtotal from DB (NEVER trust client prices)
     let subtotal = 0;
+    let totalQty = 0;
     const verifiedItems: Array<{
       product_id: string;
       supplier_product_id: string | null;
@@ -124,6 +129,7 @@ Deno.serve(async (req) => {
       const unitPrice = Number(product.selling_price);
       const lineTotal = unitPrice * qty;
       subtotal += lineTotal;
+      totalQty += qty;
 
       verifiedItems.push({
         product_id: product.id,
@@ -137,7 +143,72 @@ Deno.serve(async (req) => {
       });
     }
 
-    const totalAmount = subtotal + deliveryCharge;
+    // Evaluate Order Bump Offer (server-authoritative)
+    let orderBumpApplied = false;
+    let orderBumpDiscount = 0;
+    let bumpFreeDelivery = false;
+
+    const bumpProductIds = Array.isArray(settings?.order_bump_product_ids)
+      ? (settings.order_bump_product_ids as unknown[]).map((id) => String(id))
+      : [];
+    const hasBumpItem = verifiedItems.some((vi) => bumpProductIds.includes(vi.product_id));
+
+    if (settings?.order_bump_enabled && hasBumpItem && totalQty >= 2) {
+      orderBumpApplied = true;
+      const offerType = String(settings.order_bump_offer_type || 'fixed_discount');
+      const offerVal = Math.max(0, Number(settings.order_bump_discount_value || 0));
+      if (offerType === 'fixed_discount') {
+        orderBumpDiscount = Math.min(subtotal, offerVal);
+      } else if (offerType === 'percent_discount') {
+        orderBumpDiscount = Math.min(subtotal, Math.round(subtotal * (offerVal / 100)));
+      } else if (offerType === 'free_delivery') {
+        bumpFreeDelivery = true;
+      }
+    }
+
+    // Evaluate Coupon Code (server-authoritative)
+    let appliedCouponCode: string | null = null;
+    let couponDiscount = 0;
+    let couponFreeDelivery = false;
+
+    if (requestedCouponCode) {
+      const { data: coupon } = await adminClient
+        .from('coupons')
+        .select('*')
+        .eq('code', requestedCouponCode)
+        .eq('is_active', true)
+        .maybeSingle();
+
+      if (!coupon) {
+        return jsonResponse({ error: `Coupon code "${requestedCouponCode}" is invalid or inactive.` }, 400);
+      }
+      if (coupon.expires_at && new Date(coupon.expires_at).getTime() < Date.now()) {
+        return jsonResponse({ error: `Coupon code "${requestedCouponCode}" has expired.` }, 400);
+      }
+      const minOrder = Number(coupon.min_order_amount || 0);
+      if (subtotal < minOrder) {
+        return jsonResponse(
+          { error: `Coupon "${requestedCouponCode}" requires a minimum subtotal of ৳${minOrder}.` },
+          400
+        );
+      }
+
+      appliedCouponCode = String(coupon.code);
+      const remainingAfterBump = Math.max(0, subtotal - orderBumpDiscount);
+      const cVal = Math.max(0, Number(coupon.discount_value || 0));
+
+      if (coupon.discount_type === 'fixed') {
+        couponDiscount = Math.min(remainingAfterBump, cVal);
+      } else if (coupon.discount_type === 'percent') {
+        couponDiscount = Math.min(remainingAfterBump, Math.round(remainingAfterBump * (cVal / 100)));
+      } else if (coupon.discount_type === 'free_delivery') {
+        couponFreeDelivery = true;
+      }
+    }
+
+    const discountTotal = orderBumpDiscount + couponDiscount;
+    const deliveryCharge = bumpFreeDelivery || couponFreeDelivery ? 0 : baseDeliveryCharge;
+    const totalAmount = Math.max(0, subtotal - discountTotal) + deliveryCharge;
     const orderNumber = `NM-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
 
     const { data: order, error: orderErr } = await adminClient
@@ -154,6 +225,11 @@ Deno.serve(async (req) => {
         delivery_zone: deliveryZone,
         subtotal,
         delivery_charge: deliveryCharge,
+        coupon_code: appliedCouponCode,
+        coupon_discount: couponDiscount,
+        order_bump_applied: orderBumpApplied,
+        order_bump_discount: orderBumpDiscount,
+        discount_total: discountTotal,
         total_amount: totalAmount,
         status: 'pending',
         supplier_sync_status: 'pending_dispatch',
@@ -162,7 +238,7 @@ Deno.serve(async (req) => {
       .single();
 
     if (orderErr || !order) {
-      return jsonResponse({ error: 'Failed to record order.' }, 500);
+      return jsonResponse({ error: orderErr?.message || 'Failed to record order.' }, 500);
     }
 
     await adminClient.from('order_items').insert(
@@ -189,8 +265,6 @@ Deno.serve(async (req) => {
         let anyError = false;
         for (let idx = 0; idx < dispatchableItems.length; idx++) {
           const vi = dispatchableItems[idx];
-          // Business Koro /orders accepts 1 productId per request and ignores `quantity`.
-          // If qty > 1, we send one request per unit with allowDuplicate: true after the first, or note it clearly.
           for (let unitIdx = 0; unitIdx < vi.quantity; unitIdx++) {
             const payload: Record<string, unknown> = {
               productId: vi.supplier_product_id,
@@ -201,8 +275,16 @@ Deno.serve(async (req) => {
               customerDistrict,
               customerArea,
               sellingPrice: vi.unit_price,
-              deliveryChargePaidByCustomer: Boolean(settings?.delivery_charge_paid_by_customer ?? true),
-              customerNote: customerNote || `Order ${orderNumber}`,
+              deliveryChargePaidByCustomer:
+                deliveryCharge > 0 && Boolean(settings?.delivery_charge_paid_by_customer ?? true),
+              customerNote:
+                [
+                  customerNote,
+                  appliedCouponCode ? `Coupon: ${appliedCouponCode}` : '',
+                  orderBumpApplied ? 'Combo Bump Offer' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ') || `Order ${orderNumber}`,
             };
             if (vi.selected_color) payload.color = vi.selected_color;
             if (vi.selected_size) payload.size = vi.selected_size;
@@ -235,7 +317,6 @@ Deno.serve(async (req) => {
       })
       .eq('id', order.id);
 
-    // Invoke send-push Edge Function asynchronously (with duplicate guard inside send-push)
     await fetch(`${supabaseUrl}/functions/v1/send-push`, {
       method: 'POST',
       headers: {
@@ -257,6 +338,11 @@ Deno.serve(async (req) => {
         status: order.status,
         subtotal: order.subtotal,
         deliveryCharge: order.delivery_charge,
+        couponCode: order.coupon_code,
+        couponDiscount: order.coupon_discount,
+        orderBumpApplied: order.order_bump_applied,
+        orderBumpDiscount: order.order_bump_discount,
+        discountTotal: order.discount_total,
         totalAmount: order.total_amount,
         deliveryZone: order.delivery_zone,
         createdAt: order.created_at,

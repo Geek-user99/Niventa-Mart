@@ -17,12 +17,29 @@ function jsonResponse(data: unknown, status = 200) {
   });
 }
 
-function slugify(input: string, fallbackId: string): string {
+function slugify(input: string, suffixId: string): string {
   const base = input
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
-    .replace(/(^-|-$)/g, '');
-  return base || `product-${fallbackId}`;
+    .replace(/(^-|-$)/g, '')
+    .slice(0, 60);
+  const cleanSuffix = suffixId.replace(/[^a-zA-Z0-9]/g, '').slice(-8) || 'item';
+  return base ? `${base}-${cleanSuffix}` : `product-${cleanSuffix}`;
+}
+
+function extractSupplierProducts(payload: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(payload)) return payload as Array<Record<string, unknown>>;
+  if (payload && typeof payload === 'object') {
+    const obj = payload as Record<string, unknown>;
+    if (Array.isArray(obj.data)) return obj.data as Array<Record<string, unknown>>;
+    if (Array.isArray(obj.products)) return obj.products as Array<Record<string, unknown>>;
+    if (obj.data && typeof obj.data === 'object') {
+      const inner = obj.data as Record<string, unknown>;
+      if (Array.isArray(inner.products)) return inner.products as Array<Record<string, unknown>>;
+      if (Array.isArray(inner.items)) return inner.items as Array<Record<string, unknown>>;
+    }
+  }
+  return [];
 }
 
 Deno.serve(async (req) => {
@@ -38,7 +55,7 @@ Deno.serve(async (req) => {
     const domain = Deno.env.get('BUSINESS_KORO_DOMAIN');
 
     if (!apiKey) {
-      return jsonResponse({ error: 'BUSINESS_KORO_API_KEY secret is not configured.' }, 500);
+      return jsonResponse({ error: 'BUSINESS_KORO_API_KEY secret is not configured in Supabase Edge Function Secrets.' }, 500);
     }
 
     // Verify caller is an authenticated admin
@@ -48,14 +65,14 @@ Deno.serve(async (req) => {
     });
     const { data: userData, error: userErr } = await userClient.auth.getUser();
     if (userErr || !userData.user) {
-      return jsonResponse({ error: 'Unauthorized' }, 401);
+      return jsonResponse({ error: 'Unauthorized: Please sign in as admin.' }, 401);
     }
 
     const adminClient = createClient(supabaseUrl, serviceRoleKey);
-    const { data: isAdmin } = await userClient.rpc('is_admin');
+    const { data: isAdmin, error: adminErr } = await userClient.rpc('is_admin');
 
-    if (!isAdmin) {
-      return jsonResponse({ error: 'Forbidden: Admin access required' }, 403);
+    if (adminErr || !isAdmin) {
+      return jsonResponse({ error: 'Forbidden: Admin access required.' }, 403);
     }
 
     // Fetch products from Business Koro Storefront API
@@ -81,7 +98,21 @@ Deno.serve(async (req) => {
     }
 
     const payload = await res.json();
-    const supplierProducts = Array.isArray(payload?.data) ? payload.data : [];
+    const supplierProducts = extractSupplierProducts(payload);
+
+    if (supplierProducts.length === 0) {
+      return jsonResponse(
+        {
+          error:
+            'Business Koro returned 0 products. Check that your products are active in Business Koro and verify BUSINESS_KORO_API_KEY / BUSINESS_KORO_DOMAIN.',
+          syncedCount: 0,
+          created: 0,
+          updated: 0,
+          payloadKeys: payload && typeof payload === 'object' ? Object.keys(payload) : [],
+        },
+        422
+      );
+    }
 
     // Update default delivery charges if provided by supplier API
     if (payload?.deliveryCharges) {
@@ -96,75 +127,127 @@ Deno.serve(async (req) => {
 
     let created = 0;
     let updated = 0;
+    const errors: string[] = [];
 
     for (const sp of supplierProducts) {
-      const supplierId = String(sp.id);
-      const { data: existing } = await adminClient
+      const supplierId = String(sp.id || sp._id || sp.productId || '').trim();
+      if (!supplierId) {
+        errors.push('Skipped supplier product missing an ID.');
+        continue;
+      }
+
+      const { data: existing, error: lookupErr } = await adminClient
         .from('products')
         .select('id, selling_price, is_published')
         .eq('supplier_product_id', supplierId)
         .maybeSingle();
 
-      const suggested = Number(sp.suggestedPrice || 0);
-      const minCustPays = Number(sp.minimumSellingPrice?.customerPaysDelivery || 0);
-      const safeDefaultSelling = Math.max(suggested, minCustPays);
+      if (lookupErr) {
+        errors.push(`Lookup failed for ${supplierId}: ${lookupErr.message}`);
+        continue;
+      }
+
+      const minSellingObj =
+        (sp.minimumSellingPrice as Record<string, unknown> | undefined) || {};
+      const suggested = Number(sp.suggestedPrice || sp.sellingPrice || sp.price || 0);
+      const minCustPays = Number(minSellingObj.customerPaysDelivery || 0);
+      const safeDefaultSelling = Math.max(suggested, minCustPays, 0);
+      const images = Array.isArray(sp.images)
+        ? (sp.images as unknown[]).map((img) => String(img)).filter(Boolean)
+        : [];
+      const variants = Array.isArray(sp.variants) ? sp.variants : [];
+      const inStock = sp.inStock !== undefined ? Boolean(sp.inStock) : true;
+      const category =
+        typeof sp.category === 'string' && sp.category.trim() ? sp.category.trim() : 'Catalog';
 
       if (existing) {
-        await adminClient
+        const { error: updErr } = await adminClient
           .from('products')
           .update({
-            images: Array.isArray(sp.images) ? sp.images : [],
-            in_stock: Boolean(sp.inStock),
-            variants: Array.isArray(sp.variants) ? sp.variants : [],
+            images,
+            in_stock: inStock,
+            variants,
             last_synced_at: new Date().toISOString(),
           })
           .eq('id', existing.id);
 
-        await adminClient.from('product_supplier_costs').upsert({
+        if (updErr) {
+          errors.push(`Update failed for ${supplierId}: ${updErr.message}`);
+          continue;
+        }
+
+        const { error: costErr } = await adminClient.from('product_supplier_costs').upsert({
           product_id: existing.id,
           cost_price: Number(sp.costPrice || 0),
           packaging_cost: Number(sp.packagingCost || 0),
           suggested_price: suggested,
           min_price_customer_pays_delivery: minCustPays,
-          min_price_reseller_inside_dhaka: Number(sp.minimumSellingPrice?.resellerPaysDeliveryInsideDhaka || 0),
-          min_price_reseller_outside_dhaka: Number(sp.minimumSellingPrice?.resellerPaysDeliveryOutsideDhaka || 0),
+          min_price_reseller_inside_dhaka: Number(minSellingObj.resellerPaysDeliveryInsideDhaka || 0),
+          min_price_reseller_outside_dhaka: Number(minSellingObj.resellerPaysDeliveryOutsideDhaka || 0),
           raw_supplier_payload: sp,
         });
-        updated++;
+
+        if (costErr) {
+          errors.push(`Cost upsert failed for ${supplierId}: ${costErr.message}`);
+        } else {
+          updated++;
+        }
       } else {
-        const { data: inserted } = await adminClient
+        const uniqueSlug = slugify(String(sp.name || 'item'), supplierId);
+        const { data: inserted, error: insErr } = await adminClient
           .from('products')
           .insert({
             supplier_product_id: supplierId,
-            slug: slugify(String(sp.name || 'item'), supplierId.slice(0, 6)),
+            slug: uniqueSlug,
             name: String(sp.name || 'Untitled Supplier Product'),
-            category: 'Catalog',
+            category,
             description: String(sp.description || ''),
-            images: Array.isArray(sp.images) ? sp.images : [],
+            images,
             selling_price: safeDefaultSelling,
-            in_stock: Boolean(sp.inStock),
-            variants: Array.isArray(sp.variants) ? sp.variants : [],
-            is_published: false, // Admin decides when to publish newly synced supplier items
+            in_stock: inStock,
+            variants,
+            is_published: true,
             is_featured: false,
             last_synced_at: new Date().toISOString(),
           })
           .select('id')
           .single();
 
-        if (inserted) {
-          await adminClient.from('product_supplier_costs').upsert({
-            product_id: inserted.id,
-            cost_price: Number(sp.costPrice || 0),
-            packaging_cost: Number(sp.packagingCost || 0),
-            suggested_price: suggested,
-            min_price_customer_pays_delivery: minCustPays,
-            min_price_reseller_inside_dhaka: Number(sp.minimumSellingPrice?.resellerPaysDeliveryInsideDhaka || 0),
-            min_price_reseller_outside_dhaka: Number(sp.minimumSellingPrice?.resellerPaysDeliveryOutsideDhaka || 0),
-            raw_supplier_payload: sp,
-          });
-          created++;
+        if (insErr || !inserted) {
+          errors.push(`Insert failed for "${String(sp.name || supplierId)}": ${insErr?.message || 'unknown error'}`);
+          continue;
         }
+
+        const { error: costErr } = await adminClient.from('product_supplier_costs').upsert({
+          product_id: inserted.id,
+          cost_price: Number(sp.costPrice || 0),
+          packaging_cost: Number(sp.packagingCost || 0),
+          suggested_price: suggested,
+          min_price_customer_pays_delivery: minCustPays,
+          min_price_reseller_inside_dhaka: Number(minSellingObj.resellerPaysDeliveryInsideDhaka || 0),
+          min_price_reseller_outside_dhaka: Number(minSellingObj.resellerPaysDeliveryOutsideDhaka || 0),
+          raw_supplier_payload: sp,
+        });
+
+        if (costErr) {
+          errors.push(`Cost insert failed for ${supplierId}: ${costErr.message}`);
+        }
+        created++;
       }
+    }
+
+    if (created === 0 && updated === 0 && errors.length > 0) {
+      return jsonResponse(
+        {
+          error: `Sync failed for all ${supplierProducts.length} products: ${errors[0]}`,
+          syncedCount: supplierProducts.length,
+          created: 0,
+          updated: 0,
+          failedCount: errors.length,
+          errors: errors.slice(0, 5),
+        },
+        500
+      );
     }
 
     return jsonResponse({
@@ -172,6 +255,8 @@ Deno.serve(async (req) => {
       syncedCount: supplierProducts.length,
       created,
       updated,
+      failedCount: errors.length,
+      errors: errors.slice(0, 5),
       deliveryCharges: payload?.deliveryCharges ?? null,
     });
   } catch (err) {

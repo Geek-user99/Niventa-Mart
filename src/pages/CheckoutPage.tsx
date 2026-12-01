@@ -1,8 +1,20 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CheckCircle2, Minus, Plus, ShieldCheck, Trash2, Truck } from 'lucide-react';
+import {
+  Check,
+  CheckCircle2,
+  Minus,
+  Plus,
+  ShieldCheck,
+  Sparkles,
+  Tag,
+  Trash2,
+  Truck,
+  X,
+} from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { submitOrder, type OrderConfirmation } from '../lib/api';
+import { submitOrder, validateCouponCode, type OrderConfirmation } from '../lib/api';
+import type { Coupon, Product } from '../types/store';
 import { SafeImage } from '../components/SafeImage';
 import { SeoHead } from '../components/SeoHead';
 
@@ -17,8 +29,26 @@ const BD_DIVISIONS = [
   'Mymensingh',
 ];
 
+function pickDefaultVariant(product: Product): { color: string | null; size: string | null } {
+  const inStockVariant = product.variants.find((v) => v.inStock) || product.variants[0];
+  return {
+    color: inStockVariant?.color || null,
+    size: inStockVariant?.size || null,
+  };
+}
+
 export const CheckoutPage: React.FC = () => {
-  const { cart, cartSubtotal, settings, updateCartQty, removeFromCart, clearCart } = useStore();
+  const {
+    cart,
+    cartSubtotal,
+    cartCount,
+    products,
+    settings,
+    addToCart,
+    updateCartQty,
+    removeFromCart,
+    clearCart,
+  } = useStore();
 
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
@@ -28,15 +58,90 @@ export const CheckoutPage: React.FC = () => {
   const [customerAddress, setCustomerAddress] = useState('');
   const [customerNote, setCustomerNote] = useState('');
 
+  // Coupon state
+  const [couponInput, setCouponInput] = useState('');
+  const [appliedCoupon, setAppliedCoupon] = useState<Coupon | null>(null);
+  const [couponLoading, setCouponLoading] = useState(false);
+  const [couponError, setCouponError] = useState<string | null>(null);
+
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<OrderConfirmation | null>(null);
 
+  // Order Bump products configured in Admin (up to 3 published, in-stock products)
+  const orderBumpProducts = useMemo(() => {
+    if (!settings.orderBumpEnabled || !settings.orderBumpProductIds?.length) return [];
+    const idSet = new Set(settings.orderBumpProductIds);
+    return products
+      .filter((p) => idSet.has(p.id) && p.isPublished && p.inStock)
+      .slice(0, 3);
+  }, [products, settings.orderBumpEnabled, settings.orderBumpProductIds]);
+
+  const bumpIdSet = useMemo(
+    () => new Set(orderBumpProducts.map((p) => p.id)),
+    [orderBumpProducts]
+  );
+
+  // Order bump unlocks when customer takes at least 1 bump item together with another item (total qty >= 2)
+  const orderBumpUnlocked = useMemo(() => {
+    if (!settings.orderBumpEnabled || orderBumpProducts.length === 0) return false;
+    const hasBumpItem = cart.some((item) => bumpIdSet.has(item.productId));
+    return hasBumpItem && cartCount >= 2;
+  }, [settings.orderBumpEnabled, orderBumpProducts.length, cart, bumpIdSet, cartCount]);
+
+  const orderBumpLabel = useMemo(() => {
+    if (settings.orderBumpOfferType === 'free_delivery') return 'Free Delivery';
+    if (settings.orderBumpOfferType === 'percent_discount') {
+      return `${settings.orderBumpDiscountValue}% Off`;
+    }
+    return `৳${Number(settings.orderBumpDiscountValue || 0).toLocaleString()} Off`;
+  }, [settings.orderBumpOfferType, settings.orderBumpDiscountValue]);
+
+  const orderBumpDiscount = useMemo(() => {
+    if (!orderBumpUnlocked) return 0;
+    const val = Math.max(0, Number(settings.orderBumpDiscountValue || 0));
+    if (settings.orderBumpOfferType === 'fixed_discount') {
+      return Math.min(cartSubtotal, val);
+    }
+    if (settings.orderBumpOfferType === 'percent_discount') {
+      return Math.min(cartSubtotal, Math.round(cartSubtotal * (val / 100)));
+    }
+    return 0;
+  }, [orderBumpUnlocked, settings.orderBumpOfferType, settings.orderBumpDiscountValue, cartSubtotal]);
+
+  const bumpFreeDelivery =
+    orderBumpUnlocked && settings.orderBumpOfferType === 'free_delivery';
+
+  // Coupon calculation (validates minOrderAmount reactively as cart changes)
+  const activeCouponValid =
+    appliedCoupon && cartSubtotal >= appliedCoupon.minOrderAmount ? appliedCoupon : null;
+
+  const couponDiscount = useMemo(() => {
+    if (!activeCouponValid) return 0;
+    const remaining = Math.max(0, cartSubtotal - orderBumpDiscount);
+    if (activeCouponValid.discountType === 'fixed') {
+      return Math.min(remaining, activeCouponValid.discountValue);
+    }
+    if (activeCouponValid.discountType === 'percent') {
+      return Math.min(remaining, Math.round(remaining * (activeCouponValid.discountValue / 100)));
+    }
+    return 0;
+  }, [activeCouponValid, cartSubtotal, orderBumpDiscount]);
+
+  const couponFreeDelivery = activeCouponValid?.discountType === 'free_delivery';
+
   const isInsideDhaka = customerDistrict.trim().toLowerCase() === 'dhaka';
-  const deliveryCharge = isInsideDhaka
-    ? settings.deliveryInsideDhaka
-    : settings.deliveryOutsideDhaka;
-  const totalPayable = cartSubtotal + (cart.length > 0 ? deliveryCharge : 0);
+  const baseDeliveryCharge = settings.deliveryChargeEnabled
+    ? isInsideDhaka
+      ? settings.deliveryInsideDhaka
+      : settings.deliveryOutsideDhaka
+    : 0;
+
+  const deliveryCharge =
+    cart.length === 0 || bumpFreeDelivery || couponFreeDelivery ? 0 : baseDeliveryCharge;
+
+  const discountTotal = orderBumpDiscount + couponDiscount;
+  const totalPayable = Math.max(0, cartSubtotal - discountTotal) + deliveryCharge;
 
   const handleDivisionChange = (div: string) => {
     setCustomerDivision(div);
@@ -45,6 +150,39 @@ export const CheckoutPage: React.FC = () => {
     } else if (customerDistrict === 'Dhaka') {
       setCustomerDistrict(div);
     }
+  };
+
+  const handleApplyCoupon = async () => {
+    if (!couponInput.trim()) return;
+    setCouponLoading(true);
+    setCouponError(null);
+    try {
+      const coupon = await validateCouponCode(couponInput, cartSubtotal);
+      setAppliedCoupon(coupon);
+      setCouponInput(coupon.code);
+    } catch (err) {
+      setAppliedCoupon(null);
+      setCouponError(err instanceof Error ? err.message : 'Invalid coupon code.');
+    } finally {
+      setCouponLoading(false);
+    }
+  };
+
+  const handleAddBumpProduct = (product: Product) => {
+    const variant = pickDefaultVariant(product);
+    addToCart(
+      {
+        productId: product.id,
+        slug: product.slug,
+        name: product.name,
+        image: product.images[0] || '',
+        unitPrice: product.sellingPrice,
+        selectedColor: variant.color,
+        selectedSize: variant.size,
+        quantity: 1,
+      },
+      false
+    );
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -63,6 +201,7 @@ export const CheckoutPage: React.FC = () => {
         customerArea: customerArea.trim(),
         customerAddress: customerAddress.trim(),
         customerNote: customerNote.trim(),
+        couponCode: activeCouponValid ? activeCouponValid.code : null,
         items: cart.map((item) => ({
           productId: item.productId,
           selectedColor: item.selectedColor,
@@ -127,12 +266,30 @@ export const CheckoutPage: React.FC = () => {
                   ৳{confirmation.subtotal.toLocaleString()}
                 </span>
               </div>
+              {Boolean(confirmation.orderBumpDiscount) && (
+                <div className="flex justify-between text-[#00875A]">
+                  <span>Combo Order Bump Discount</span>
+                  <span className="font-mono tabular-nums">
+                    -৳{Number(confirmation.orderBumpDiscount).toLocaleString()}
+                  </span>
+                </div>
+              )}
+              {Boolean(confirmation.couponDiscount) && (
+                <div className="flex justify-between text-[#00875A]">
+                  <span>Coupon ({confirmation.couponCode})</span>
+                  <span className="font-mono tabular-nums">
+                    -৳{Number(confirmation.couponDiscount).toLocaleString()}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between text-[#525855]">
                 <span>
                   Delivery ({confirmation.deliveryZone === 'inside_dhaka' ? 'Inside Dhaka' : 'Outside Dhaka'})
                 </span>
                 <span className="font-mono tabular-nums">
-                  ৳{confirmation.deliveryCharge.toLocaleString()}
+                  {confirmation.deliveryCharge === 0
+                    ? 'Free (৳0)'
+                    : `৳${confirmation.deliveryCharge.toLocaleString()}`}
                 </span>
               </div>
               <div className="border-t border-[#E4E7E5] pt-2.5 flex justify-between font-semibold text-[#0B0D0C] text-base">
@@ -196,7 +353,7 @@ export const CheckoutPage: React.FC = () => {
           </div>
         ) : (
           <div className="mt-8 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
-            {/* Left: Delivery Details Form */}
+            {/* Left: Delivery Details Form + Order Bump Add-ons */}
             <form onSubmit={handleSubmit} className="lg:col-span-7 space-y-6">
               <div className="rounded-xl border border-[#E4E7E5] bg-white p-6 sm:p-8 space-y-5">
                 <h2 className="text-lg font-semibold text-[#0B0D0C]">Delivery Information</h2>
@@ -317,6 +474,101 @@ export const CheckoutPage: React.FC = () => {
                 </div>
               </div>
 
+              {/* Order Bump Bundle Section */}
+              {orderBumpProducts.length > 0 && (
+                <div
+                  className={`rounded-xl border p-5 sm:p-6 space-y-4 transition-colors ${
+                    orderBumpUnlocked
+                      ? 'border-[#00875A] bg-emerald-50/40'
+                      : 'border-[#E4E7E5] bg-[#F8F9F8]'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Sparkles className="h-4 w-4 text-[#00875A] shrink-0" />
+                      <h3 className="text-sm font-bold text-[#0B0D0C]">
+                        {settings.orderBumpTitle}
+                      </h3>
+                    </div>
+                    <span
+                      className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide ${
+                        orderBumpUnlocked
+                          ? 'bg-[#00875A] text-white'
+                          : 'bg-[#0B0D0C] text-white'
+                      }`}
+                    >
+                      {orderBumpUnlocked ? (
+                        <>
+                          <Check className="h-3 w-3" /> {orderBumpLabel} Unlocked
+                        </>
+                      ) : (
+                        <>Unlock {orderBumpLabel}</>
+                      )}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    {orderBumpProducts.map((bp) => {
+                      const inCart = cart.some((item) => item.productId === bp.id);
+                      const variant = pickDefaultVariant(bp);
+                      const variantLabel = [variant.color, variant.size]
+                        .filter(Boolean)
+                        .join(' / ');
+
+                      return (
+                        <div
+                          key={bp.id}
+                          className="rounded-lg border border-[#E4E7E5] bg-white p-3 flex sm:flex-col gap-3 justify-between"
+                        >
+                          <div className="flex sm:flex-col gap-3 min-w-0">
+                            <div className="w-16 sm:w-full aspect-[3/4] shrink-0 overflow-hidden rounded-md bg-[#F8F9F8] border border-[#E4E7E5]">
+                              <SafeImage
+                                src={bp.images[0] || ''}
+                                alt={bp.name}
+                                className="h-full w-full object-cover"
+                              />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-[#0B0D0C] line-clamp-2">
+                                {bp.name}
+                              </p>
+                              {variantLabel && (
+                                <p className="mt-0.5 text-[11px] text-[#525855]">
+                                  {variantLabel}
+                                </p>
+                              )}
+                              <p className="mt-1 font-mono text-xs font-bold text-[#00875A]">
+                                ৳{bp.sellingPrice.toLocaleString()}
+                              </p>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleAddBumpProduct(bp)}
+                            className={`self-center sm:self-stretch shrink-0 inline-flex items-center justify-center gap-1 rounded-md px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                              inCart
+                                ? 'border border-[#00875A] bg-emerald-50 text-[#006B47] hover:bg-emerald-100'
+                                : 'bg-[#0B0D0C] text-white hover:bg-[#00875A]'
+                            }`}
+                          >
+                            {inCart ? (
+                              <>
+                                <Check className="h-3.5 w-3.5" /> Added (+1)
+                              </>
+                            ) : (
+                              <>
+                                <Plus className="h-3.5 w-3.5" /> Add Together
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <button
                 type="submit"
                 disabled={submitting}
@@ -409,6 +661,64 @@ export const CheckoutPage: React.FC = () => {
                 ))}
               </ul>
 
+              {/* Coupon Input */}
+              <div className="border-t border-[#E4E7E5] pt-4 space-y-2">
+                <label className="flex items-center gap-1.5 text-xs font-semibold text-[#0B0D0C]">
+                  <Tag className="h-3.5 w-3.5 text-[#00875A]" />
+                  Have a Coupon Code?
+                </label>
+
+                {activeCouponValid ? (
+                  <div className="flex items-center justify-between rounded-lg border border-[#00875A]/40 bg-emerald-50 px-3 py-2 text-xs">
+                    <span className="font-semibold text-[#006B47]">
+                      Applied: <span className="font-mono">{activeCouponValid.code}</span>{' '}
+                      {activeCouponValid.discountType === 'free_delivery'
+                        ? '(Free Delivery)'
+                        : activeCouponValid.discountType === 'percent'
+                        ? `(${activeCouponValid.discountValue}% Off)`
+                        : `(৳${activeCouponValid.discountValue} Off)`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAppliedCoupon(null);
+                        setCouponInput('');
+                        setCouponError(null);
+                      }}
+                      aria-label="Remove coupon"
+                      className="text-[#525855] hover:text-red-600 cursor-pointer"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={couponInput}
+                      onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                      placeholder="ENTER CODE"
+                      className="flex-1 rounded-lg border border-[#E4E7E5] bg-white px-3 py-2 text-xs font-mono uppercase focus:border-[#00875A] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleApplyCoupon}
+                      disabled={couponLoading || !couponInput.trim()}
+                      className="rounded-lg bg-[#0B0D0C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#00875A] disabled:opacity-40 cursor-pointer"
+                    >
+                      {couponLoading ? '...' : 'Apply'}
+                    </button>
+                  </div>
+                )}
+
+                {couponError && <p className="text-xs text-red-600">{couponError}</p>}
+                {appliedCoupon && !activeCouponValid && (
+                  <p className="text-xs text-amber-700">
+                    Add ৳{(appliedCoupon.minOrderAmount - cartSubtotal).toLocaleString()} more to keep coupon "{appliedCoupon.code}" active.
+                  </p>
+                )}
+              </div>
+
               <div className="border-t border-[#E4E7E5] pt-4 space-y-2.5 text-sm">
                 <div className="flex items-center justify-between text-[#525855]">
                   <span>Product Subtotal</span>
@@ -416,15 +726,39 @@ export const CheckoutPage: React.FC = () => {
                     ৳{cartSubtotal.toLocaleString()}
                   </span>
                 </div>
+
+                {orderBumpDiscount > 0 && (
+                  <div className="flex items-center justify-between text-[#00875A]">
+                    <span>Bundle Order Bump</span>
+                    <span className="font-mono font-semibold tabular-nums">
+                      -৳{orderBumpDiscount.toLocaleString()}
+                    </span>
+                  </div>
+                )}
+
+                {couponDiscount > 0 && activeCouponValid && (
+                  <div className="flex items-center justify-between text-[#00875A]">
+                    <span>Coupon ({activeCouponValid.code})</span>
+                    <span className="font-mono font-semibold tabular-nums">
+                      -৳{couponDiscount.toLocaleString()}
+                    </span>
+                  </div>
+                )}
+
                 <div className="flex items-center justify-between text-[#525855]">
                   <span className="inline-flex items-center gap-1.5">
                     <Truck className="h-3.5 w-3.5 text-[#00875A]" />
                     Delivery ({isInsideDhaka ? 'Inside Dhaka' : 'Outside Dhaka'})
                   </span>
                   <span className="font-mono font-semibold tabular-nums text-[#0B0D0C]">
-                    ৳{deliveryCharge.toLocaleString()}
+                    {deliveryCharge === 0 ? (
+                      <span className="text-[#00875A]">Free (৳0)</span>
+                    ) : (
+                      `৳${deliveryCharge.toLocaleString()}`
+                    )}
                   </span>
                 </div>
+
                 <div className="border-t border-[#E4E7E5] pt-3 flex items-center justify-between text-base font-bold text-[#0B0D0C]">
                   <span>Total Payable</span>
                   <span className="font-mono tabular-nums text-[#00875A]">
@@ -436,7 +770,7 @@ export const CheckoutPage: React.FC = () => {
               <div className="flex items-start gap-2.5 rounded-lg border border-[#E4E7E5] bg-white p-3.5 text-xs text-[#525855]">
                 <ShieldCheck className="h-4 w-4 text-[#00875A] shrink-0 mt-0.5" />
                 <span>
-                  Pay the product price plus delivery charge in cash upon receiving your parcel. Prices are verified server-side.
+                  Pay the product price plus delivery charge in cash upon receiving your parcel. Prices and offers are verified server-side.
                 </span>
               </div>
             </div>

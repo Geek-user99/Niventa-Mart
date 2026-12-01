@@ -1,34 +1,34 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  ArrowDown,
-  ArrowUp,
   Bell,
   BellOff,
   Check,
   ExternalLink,
-  Image as ImageIcon,
   LayoutDashboard,
   Lock,
   LogOut,
   Package,
   RefreshCw,
   Settings,
+  Share2,
   Shield,
   ShoppingCart,
+  Sparkles,
+  Tag,
   Trash2,
 } from 'lucide-react';
 import {
   adminBootstrapLocal,
-  adminCreateBanner,
-  adminDeleteBanner,
+  adminCreateCoupon,
+  adminDeleteCoupon,
   adminFetchDashboard,
   adminLogin,
   adminSavePushSubscription,
   adminSendTestPush,
   adminSyncSupplier,
+  adminToggleCoupon,
   adminTogglePushPreference,
-  adminUpdateBanner,
   adminUpdateOrderStatus,
   adminUpdateProduct,
   adminUpdateSettings,
@@ -37,7 +37,9 @@ import {
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type {
   AdminProduct,
-  Banner,
+  Coupon,
+  CouponDiscountType,
+  OrderBumpOfferType,
   OrderRecord,
   OrderStatus,
   SiteSettings,
@@ -51,7 +53,7 @@ type AdminTab =
   | 'overview'
   | 'orders'
   | 'products'
-  | 'banners'
+  | 'coupons'
   | 'settings'
   | 'notifications'
   | 'deployment';
@@ -99,9 +101,9 @@ export const AdminPage: React.FC = () => {
 
   // Dashboard data
   const [settings, setSettings] = useState<SiteSettings | null>(null);
-  const [banners, setBanners] = useState<Banner[]>([]);
   const [products, setProducts] = useState<AdminProduct[]>([]);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [coupons, setCoupons] = useState<Coupon[]>([]);
   const [vapidPublicKey, setVapidPublicKey] = useState('');
   const [supplierKeyConfigured, setSupplierKeyConfigured] = useState(false);
   const [pushCount, setPushCount] = useState(0);
@@ -113,15 +115,19 @@ export const AdminPage: React.FC = () => {
   const [syncing, setSyncing] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
 
-  // New Banner form
-  const [newBanner, setNewBanner] = useState({
-    title: '',
-    subtitle: '',
-    ctaLabel: 'Shop Now',
-    imageUrl: '/src/assets/images/hero_solid_hoodies_1796058989059.jpg',
-    targetUrl: '/shop',
-    showOverlayText: true,
+  // New Coupon form
+  const [newCoupon, setNewCoupon] = useState<{
+    code: string;
+    discountType: CouponDiscountType;
+    discountValue: number;
+    minOrderAmount: number;
+  }>({
+    code: '',
+    discountType: 'fixed',
+    discountValue: 100,
+    minOrderAmount: 0,
   });
+  const [creatingCoupon, setCreatingCoupon] = useState(false);
 
   // Push states
   const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(
@@ -154,9 +160,9 @@ export const AdminPage: React.FC = () => {
       try {
         const data = await adminFetchDashboard(authToken);
         setSettings(data.settings);
-        setBanners(data.banners);
         setProducts(data.products);
         setOrders(data.orders);
+        setCoupons(data.coupons || []);
         setVapidPublicKey(data.vapidPublicKey || '');
         setSupplierKeyConfigured(data.supplierKeyConfigured);
         setPushCount(data.pushSubscriptionCount);
@@ -217,10 +223,21 @@ export const AdminPage: React.FC = () => {
       const res = await adminSyncSupplier(token);
       await loadDashboard(token);
       await refreshStorefront();
-      showToast(
-        'ok',
-        `Synced ${res.syncedCount} supplier products (${res.created} new, ${res.updated} updated).`
-      );
+      if (!res.syncedCount) {
+        showToast('err', 'Business Koro returned 0 products.');
+      } else if (res.failedCount > 0) {
+        showToast(
+          'err',
+          `Synced ${res.created} new, ${res.updated} updated, but ${res.failedCount} failed: ${
+            res.errors?.[0] || 'Check database permissions'
+          }`
+        );
+      } else {
+        showToast(
+          'ok',
+          `Synced ${res.syncedCount} supplier products (${res.created} new, ${res.updated} updated).`
+        );
+      }
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Supplier sync failed.');
     } finally {
@@ -272,47 +289,70 @@ export const AdminPage: React.FC = () => {
     }
   };
 
-  const handleCreateBanner = async (e: React.FormEvent) => {
+  const handleCreateCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!token || !newBanner.title.trim()) return;
+    if (!token || !newCoupon.code.trim()) return;
+    setCreatingCoupon(true);
     try {
-      await adminCreateBanner(token, {
-        ...newBanner,
-        sortOrder: banners.length + 1,
+      const created = await adminCreateCoupon(token, {
+        code: newCoupon.code.trim().toUpperCase(),
+        discountType: newCoupon.discountType,
+        discountValue: newCoupon.discountType === 'free_delivery' ? 0 : newCoupon.discountValue,
+        minOrderAmount: newCoupon.minOrderAmount,
         isActive: true,
       });
-      setNewBanner({
-        title: '',
-        subtitle: '',
-        ctaLabel: 'Shop Now',
-        imageUrl: '/src/assets/images/hero_solid_hoodies_1796058989059.jpg',
-        targetUrl: '/shop',
-        showOverlayText: true,
-      });
-      await loadDashboard(token);
-      await refreshStorefront();
-      showToast('ok', 'Banner added.');
+      setCoupons((prev) => [created, ...prev]);
+      setNewCoupon({ code: '', discountType: 'fixed', discountValue: 100, minOrderAmount: 0 });
+      showToast('ok', `Coupon ${created.code} created.`);
     } catch (err) {
-      showToast('err', err instanceof Error ? err.message : 'Failed to add banner.');
+      showToast('err', err instanceof Error ? err.message : 'Failed to create coupon.');
+    } finally {
+      setCreatingCoupon(false);
     }
   };
 
-  const handleMoveBanner = async (index: number, dir: -1 | 1) => {
+  const handleToggleCoupon = async (coupon: Coupon) => {
     if (!token) return;
-    const targetIdx = index + dir;
-    if (targetIdx < 0 || targetIdx >= banners.length) return;
-    const a = banners[index];
-    const b = banners[targetIdx];
     try {
-      await Promise.all([
-        adminUpdateBanner(token, a.id, { sortOrder: b.sortOrder }),
-        adminUpdateBanner(token, b.id, { sortOrder: a.sortOrder }),
-      ]);
-      await loadDashboard(token);
-      await refreshStorefront();
+      await adminToggleCoupon(token, coupon.id, !coupon.isActive);
+      setCoupons((prev) =>
+        prev.map((c) => (c.id === coupon.id ? { ...c, isActive: !coupon.isActive } : c))
+      );
+      showToast('ok', `Coupon ${coupon.code} ${!coupon.isActive ? 'activated' : 'paused'}.`);
     } catch (err) {
-      showToast('err', err instanceof Error ? err.message : 'Reorder failed.');
+      showToast('err', err instanceof Error ? err.message : 'Failed to update coupon.');
     }
+  };
+
+  const handleDeleteCoupon = async (coupon: Coupon) => {
+    if (!token) return;
+    try {
+      await adminDeleteCoupon(token, coupon.id);
+      setCoupons((prev) => prev.filter((c) => c.id !== coupon.id));
+      showToast('ok', `Coupon ${coupon.code} deleted.`);
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Failed to delete coupon.');
+    }
+  };
+
+  const handleToggleBumpProduct = (productId: string) => {
+    if (!settings) return;
+    const current = settings.orderBumpProductIds || [];
+    if (current.includes(productId)) {
+      setSettings({
+        ...settings,
+        orderBumpProductIds: current.filter((id) => id !== productId),
+      });
+      return;
+    }
+    if (current.length >= 3) {
+      showToast('err', 'You can select up to 3 Order Bump products at a time.');
+      return;
+    }
+    setSettings({
+      ...settings,
+      orderBumpProductIds: [...current, productId],
+    });
   };
 
   const handleEnablePush = async () => {
@@ -509,8 +549,8 @@ export const AdminPage: React.FC = () => {
   const navTabs: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
     { id: 'overview', label: 'Overview', icon: <LayoutDashboard className="h-4 w-4" /> },
     { id: 'orders', label: `Orders (${orders.length})`, icon: <ShoppingCart className="h-4 w-4" /> },
-    { id: 'products', label: 'Products', icon: <Package className="h-4 w-4" /> },
-    { id: 'banners', label: 'Banners', icon: <ImageIcon className="h-4 w-4" /> },
+    { id: 'products', label: `Products (${products.length})`, icon: <Package className="h-4 w-4" /> },
+    { id: 'coupons', label: `Coupons (${coupons.length})`, icon: <Tag className="h-4 w-4" /> },
     { id: 'settings', label: 'Settings', icon: <Settings className="h-4 w-4" /> },
     { id: 'notifications', label: 'Push Alerts', icon: <Bell className="h-4 w-4" /> },
     { id: 'deployment', label: 'Deploy & Keys', icon: <Shield className="h-4 w-4" /> },
@@ -871,6 +911,22 @@ export const AdminPage: React.FC = () => {
                               </span>
                             </div>
                           ))}
+                          {Boolean(selectedOrder.orderBumpDiscount) && (
+                            <div className="flex justify-between text-xs text-[#00875A]">
+                              <span>Order Bump Discount</span>
+                              <span className="font-mono tabular-nums">
+                                -৳{Number(selectedOrder.orderBumpDiscount).toLocaleString()}
+                              </span>
+                            </div>
+                          )}
+                          {Boolean(selectedOrder.couponDiscount) && (
+                            <div className="flex justify-between text-xs text-[#00875A]">
+                              <span>Coupon ({selectedOrder.couponCode})</span>
+                              <span className="font-mono tabular-nums">
+                                -৳{Number(selectedOrder.couponDiscount).toLocaleString()}
+                              </span>
+                            </div>
+                          )}
                           <div className="border-t border-[#E4E7E5] pt-2 flex justify-between text-xs text-[#525855]">
                             <span>Delivery Charge</span>
                             <span className="font-mono tabular-nums">
@@ -921,6 +977,16 @@ export const AdminPage: React.FC = () => {
                       </button>
                     </div>
 
+                    {products.length === 0 ? (
+                      <div className="rounded-xl border border-[#E4E7E5] bg-white p-10 text-center space-y-2">
+                        <p className="text-sm font-semibold text-[#0B0D0C]">
+                          No products synced in database yet
+                        </p>
+                        <p className="text-xs text-[#525855] max-w-md mx-auto">
+                          Click &ldquo;Sync from Business Koro&rdquo; above to import your supplier catalog into Supabase.
+                        </p>
+                      </div>
+                    ) : (
                     <div className="space-y-4">
                       {products.map((product) => {
                         const costPlusPack = product.costPrice + product.packagingCost;
@@ -1039,145 +1105,172 @@ export const AdminPage: React.FC = () => {
                         );
                       })}
                     </div>
+                    )}
                   </div>
                 )}
 
-                {/* TAB 4: BANNERS */}
-                {activeTab === 'banners' && (
+                {/* TAB 4: COUPONS */}
+                {activeTab === 'coupons' && (
                   <div className="space-y-6">
-                    <h1 className="text-xl sm:text-2xl font-bold text-[#0B0D0C]">Hero Banners</h1>
-
-                    <div className="space-y-3">
-                      {banners.map((banner, idx) => (
-                        <div
-                          key={banner.id}
-                          className="rounded-xl border border-[#E4E7E5] bg-white p-4 flex flex-col md:flex-row md:items-center justify-between gap-4"
-                        >
-                          <div className="flex items-center gap-4 min-w-0">
-                            <img
-                              src={banner.imageUrl}
-                              alt={banner.title}
-                              className="h-14 w-24 rounded-lg object-cover bg-[#F8F9F8] border border-[#E4E7E5] shrink-0"
-                            />
-                            <div className="min-w-0">
-                              <p className="text-sm font-semibold text-[#0B0D0C] truncate">
-                                {banner.title}
-                              </p>
-                              <p className="text-xs text-[#525855] truncate">
-                                Link: {banner.targetUrl} · CTA: {banner.ctaLabel}
-                              </p>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-2 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => handleMoveBanner(idx, -1)}
-                              disabled={idx === 0}
-                              aria-label="Move up"
-                              className="rounded-lg border border-[#E4E7E5] p-2 text-[#0B0D0C] disabled:opacity-30 cursor-pointer"
-                            >
-                              <ArrowUp className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleMoveBanner(idx, 1)}
-                              disabled={idx === banners.length - 1}
-                              aria-label="Move down"
-                              className="rounded-lg border border-[#E4E7E5] p-2 text-[#0B0D0C] disabled:opacity-30 cursor-pointer"
-                            >
-                              <ArrowDown className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                await adminUpdateBanner(token, banner.id, {
-                                  isActive: !banner.isActive,
-                                });
-                                await loadDashboard(token);
-                                await refreshStorefront();
-                              }}
-                              className={`rounded-lg border px-3 py-1.5 text-xs font-semibold cursor-pointer ${
-                                banner.isActive
-                                  ? 'border-[#00875A] bg-[#00875A] text-white'
-                                  : 'border-[#E4E7E5] bg-[#F8F9F8] text-[#525855]'
-                              }`}
-                            >
-                              {banner.isActive ? 'Visible' : 'Hidden'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                await adminDeleteBanner(token, banner.id);
-                                await loadDashboard(token);
-                                await refreshStorefront();
-                              }}
-                              aria-label="Delete banner"
-                              className="rounded-lg border border-[#E4E7E5] p-2 text-red-600 hover:bg-red-50 cursor-pointer"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
+                    <div>
+                      <h1 className="text-xl sm:text-2xl font-bold text-[#0B0D0C]">
+                        Promo &amp; Coupon Codes
+                      </h1>
+                      <p className="text-xs text-[#525855] mt-1">
+                        Customers can apply active coupon codes at checkout. All discounts are enforced server-side.
+                      </p>
                     </div>
 
                     <form
-                      onSubmit={handleCreateBanner}
+                      onSubmit={handleCreateCoupon}
                       className="rounded-xl border border-[#E4E7E5] bg-white p-6 space-y-4"
                     >
-                      <h2 className="text-base font-semibold text-[#0B0D0C]">Add New 16:9 Banner</h2>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <input
-                          type="text"
-                          required
-                          placeholder="Banner Title"
-                          value={newBanner.title}
-                          onChange={(e) => setNewBanner({ ...newBanner, title: e.target.value })}
-                          className="rounded-lg border border-[#E4E7E5] px-3.5 py-2 text-sm focus:border-[#00875A] focus:outline-none"
-                        />
-                        <input
-                          type="text"
-                          placeholder="Destination Route (e.g. /shop)"
-                          value={newBanner.targetUrl}
-                          onChange={(e) =>
-                            setNewBanner({ ...newBanner, targetUrl: e.target.value })
-                          }
-                          className="rounded-lg border border-[#E4E7E5] px-3.5 py-2 text-sm focus:border-[#00875A] focus:outline-none"
-                        />
-                        <input
-                          type="text"
-                          placeholder="Image URL"
-                          value={newBanner.imageUrl}
-                          onChange={(e) => setNewBanner({ ...newBanner, imageUrl: e.target.value })}
-                          className="rounded-lg border border-[#E4E7E5] px-3.5 py-2 text-sm focus:border-[#00875A] focus:outline-none"
-                        />
-                        <input
-                          type="text"
-                          placeholder="Button Label (e.g. Shop Collection)"
-                          value={newBanner.ctaLabel}
-                          onChange={(e) => setNewBanner({ ...newBanner, ctaLabel: e.target.value })}
-                          className="rounded-lg border border-[#E4E7E5] px-3.5 py-2 text-sm focus:border-[#00875A] focus:outline-none"
-                        />
+                      <h2 className="text-base font-semibold text-[#0B0D0C]">Create New Coupon</h2>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                        <div>
+                          <label className="block text-xs font-semibold text-[#0B0D0C] mb-1.5">
+                            Coupon Code *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            placeholder="e.g. NIVENTA100"
+                            value={newCoupon.code}
+                            onChange={(e) =>
+                              setNewCoupon({ ...newCoupon, code: e.target.value.toUpperCase() })
+                            }
+                            className="w-full rounded-lg border border-[#E4E7E5] px-3 py-2 text-sm font-mono uppercase focus:border-[#00875A] focus:outline-none"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-[#0B0D0C] mb-1.5">
+                            Offer Type
+                          </label>
+                          <select
+                            value={newCoupon.discountType}
+                            onChange={(e) =>
+                              setNewCoupon({
+                                ...newCoupon,
+                                discountType: e.target.value as CouponDiscountType,
+                              })
+                            }
+                            className="w-full rounded-lg border border-[#E4E7E5] bg-white px-3 py-2 text-sm focus:border-[#00875A] focus:outline-none"
+                          >
+                            <option value="fixed">Fixed Discount (৳)</option>
+                            <option value="percent">Percentage Discount (%)</option>
+                            <option value="free_delivery">Free Delivery</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-[#0B0D0C] mb-1.5">
+                            {newCoupon.discountType === 'percent'
+                              ? 'Discount (%)'
+                              : newCoupon.discountType === 'fixed'
+                              ? 'Discount (৳)'
+                              : 'Value (Free Delivery)'}
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            disabled={newCoupon.discountType === 'free_delivery'}
+                            value={
+                              newCoupon.discountType === 'free_delivery'
+                                ? 0
+                                : newCoupon.discountValue
+                            }
+                            onChange={(e) =>
+                              setNewCoupon({
+                                ...newCoupon,
+                                discountValue: Math.max(0, Number(e.target.value)),
+                              })
+                            }
+                            className="w-full rounded-lg border border-[#E4E7E5] px-3 py-2 text-sm font-mono disabled:bg-[#F8F9F8] focus:border-[#00875A] focus:outline-none"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-[#0B0D0C] mb-1.5">
+                            Min Order Subtotal (৳)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={newCoupon.minOrderAmount}
+                            onChange={(e) =>
+                              setNewCoupon({
+                                ...newCoupon,
+                                minOrderAmount: Math.max(0, Number(e.target.value)),
+                              })
+                            }
+                            className="w-full rounded-lg border border-[#E4E7E5] px-3 py-2 text-sm font-mono focus:border-[#00875A] focus:outline-none"
+                          />
+                        </div>
                       </div>
-                      <input
-                        type="text"
-                        placeholder="Short subtitle"
-                        value={newBanner.subtitle}
-                        onChange={(e) => setNewBanner({ ...newBanner, subtitle: e.target.value })}
-                        className="w-full rounded-lg border border-[#E4E7E5] px-3.5 py-2 text-sm focus:border-[#00875A] focus:outline-none"
-                      />
+
                       <button
                         type="submit"
-                        className="rounded-lg bg-[#0B0D0C] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#00875A] cursor-pointer"
+                        disabled={creatingCoupon}
+                        className="rounded-lg bg-[#0B0D0C] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#00875A] disabled:opacity-50 cursor-pointer"
                       >
-                        Add Banner
+                        {creatingCoupon ? 'Creating...' : 'Create Coupon'}
                       </button>
                     </form>
+
+                    {coupons.length === 0 ? (
+                      <div className="rounded-xl border border-[#E4E7E5] bg-white p-10 text-center text-sm text-[#525855]">
+                        No coupons created yet. Add your first promo code above.
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {coupons.map((coupon) => (
+                          <div
+                            key={coupon.id}
+                            className="rounded-xl border border-[#E4E7E5] bg-white p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                          >
+                            <div>
+                              <p className="font-mono text-sm font-bold text-[#0B0D0C]">
+                                {coupon.code}
+                              </p>
+                              <p className="text-xs text-[#525855] mt-0.5">
+                                {coupon.discountType === 'free_delivery'
+                                  ? 'Free Delivery'
+                                  : coupon.discountType === 'percent'
+                                  ? `${coupon.discountValue}% Off`
+                                  : `৳${coupon.discountValue.toLocaleString()} Off`}{' '}
+                                · Min Order: ৳{coupon.minOrderAmount.toLocaleString()}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleCoupon(coupon)}
+                                className={`rounded-lg border px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                                  coupon.isActive
+                                    ? 'border-[#00875A] bg-[#00875A] text-white'
+                                    : 'border-[#E4E7E5] bg-[#F8F9F8] text-[#525855]'
+                                }`}
+                              >
+                                {coupon.isActive ? 'Active' : 'Paused'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteCoupon(coupon)}
+                                aria-label="Delete coupon"
+                                className="rounded-lg border border-[#E4E7E5] p-2 text-red-600 hover:bg-red-50 cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 
-                {/* TAB 5: SETTINGS (ANNOUNCEMENT, DELIVERY, REVIEWS) */}
+                {/* TAB 5: SETTINGS (TOPBAR, DELIVERY ON/OFF, SOCIAL LINKS, ORDER BUMP, REVIEWS) */}
                 {activeTab === 'settings' && settings && (
                   <form onSubmit={handleSaveSettings} className="space-y-6">
                     <div className="flex items-center justify-between">
@@ -1194,8 +1287,11 @@ export const AdminPage: React.FC = () => {
                       </button>
                     </div>
 
+                    {/* Topbar Announcement */}
                     <div className="rounded-xl border border-[#E4E7E5] bg-white p-6 space-y-4">
-                      <h2 className="text-base font-semibold text-[#0B0D0C]">Announcement Bar</h2>
+                      <h2 className="text-base font-semibold text-[#0B0D0C]">
+                        Top Announcement Bar
+                      </h2>
                       <label className="flex items-center gap-2.5 text-sm font-medium text-[#0B0D0C] cursor-pointer">
                         <input
                           type="checkbox"
@@ -1256,10 +1352,24 @@ export const AdminPage: React.FC = () => {
                       </div>
                     </div>
 
+                    {/* Delivery Charge ON/OFF & Rates */}
                     <div className="rounded-xl border border-[#E4E7E5] bg-white p-6 space-y-4">
                       <h2 className="text-base font-semibold text-[#0B0D0C]">
                         Delivery Charges &amp; Supplier Dispatch
                       </h2>
+
+                      <label className="flex items-center gap-2.5 text-sm font-semibold text-[#0B0D0C] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={settings.deliveryChargeEnabled}
+                          onChange={(e) =>
+                            setSettings({ ...settings, deliveryChargeEnabled: e.target.checked })
+                          }
+                          className="rounded border-[#E4E7E5] text-[#00875A]"
+                        />
+                        Charge Delivery Fee at Checkout (turn OFF for Storewide Free Delivery)
+                      </label>
+
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                           <label className="block text-xs font-semibold text-[#0B0D0C] mb-1.5">
@@ -1268,6 +1378,7 @@ export const AdminPage: React.FC = () => {
                           <input
                             type="number"
                             min={0}
+                            disabled={!settings.deliveryChargeEnabled}
                             value={settings.deliveryInsideDhaka}
                             onChange={(e) =>
                               setSettings({
@@ -1275,7 +1386,7 @@ export const AdminPage: React.FC = () => {
                                 deliveryInsideDhaka: Number(e.target.value),
                               })
                             }
-                            className="w-full rounded-lg border border-[#E4E7E5] px-3.5 py-2.5 text-sm font-mono tabular-nums"
+                            className="w-full rounded-lg border border-[#E4E7E5] px-3.5 py-2.5 text-sm font-mono tabular-nums disabled:bg-[#F8F9F8] disabled:text-[#525855]"
                           />
                         </div>
                         <div>
@@ -1285,6 +1396,7 @@ export const AdminPage: React.FC = () => {
                           <input
                             type="number"
                             min={0}
+                            disabled={!settings.deliveryChargeEnabled}
                             value={settings.deliveryOutsideDhaka}
                             onChange={(e) =>
                               setSettings({
@@ -1292,7 +1404,7 @@ export const AdminPage: React.FC = () => {
                                 deliveryOutsideDhaka: Number(e.target.value),
                               })
                             }
-                            className="w-full rounded-lg border border-[#E4E7E5] px-3.5 py-2.5 text-sm font-mono tabular-nums"
+                            className="w-full rounded-lg border border-[#E4E7E5] px-3.5 py-2.5 text-sm font-mono tabular-nums disabled:bg-[#F8F9F8] disabled:text-[#525855]"
                           />
                         </div>
                       </div>
@@ -1320,6 +1432,222 @@ export const AdminPage: React.FC = () => {
                         />
                         Show Sample Preview Reviews on Homepage (turn OFF before production launch)
                       </label>
+                    </div>
+
+                    {/* Social Media Links */}
+                    <div className="rounded-xl border border-[#E4E7E5] bg-white p-6 space-y-4">
+                      <div className="flex items-center gap-2">
+                        <Share2 className="h-4 w-4 text-[#00875A]" />
+                        <h2 className="text-base font-semibold text-[#0B0D0C]">
+                          Social Media Links (Shown in Footer)
+                        </h2>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-xs font-semibold text-[#0B0D0C] mb-1.5">
+                            Facebook Page URL
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="https://facebook.com/niventamart"
+                            value={settings.socialLinks?.facebook || ''}
+                            onChange={(e) =>
+                              setSettings({
+                                ...settings,
+                                socialLinks: { ...settings.socialLinks, facebook: e.target.value },
+                              })
+                            }
+                            className="w-full rounded-lg border border-[#E4E7E5] px-3.5 py-2.5 text-sm focus:border-[#00875A] focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-[#0B0D0C] mb-1.5">
+                            Instagram URL
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="https://instagram.com/niventamart"
+                            value={settings.socialLinks?.instagram || ''}
+                            onChange={(e) =>
+                              setSettings({
+                                ...settings,
+                                socialLinks: { ...settings.socialLinks, instagram: e.target.value },
+                              })
+                            }
+                            className="w-full rounded-lg border border-[#E4E7E5] px-3.5 py-2.5 text-sm focus:border-[#00875A] focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-[#0B0D0C] mb-1.5">
+                            TikTok URL
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="https://tiktok.com/@niventamart"
+                            value={settings.socialLinks?.tiktok || ''}
+                            onChange={(e) =>
+                              setSettings({
+                                ...settings,
+                                socialLinks: { ...settings.socialLinks, tiktok: e.target.value },
+                              })
+                            }
+                            className="w-full rounded-lg border border-[#E4E7E5] px-3.5 py-2.5 text-sm focus:border-[#00875A] focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-[#0B0D0C] mb-1.5">
+                            YouTube URL
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="https://youtube.com/@niventamart"
+                            value={settings.socialLinks?.youtube || ''}
+                            onChange={(e) =>
+                              setSettings({
+                                ...settings,
+                                socialLinks: { ...settings.socialLinks, youtube: e.target.value },
+                              })
+                            }
+                            className="w-full rounded-lg border border-[#E4E7E5] px-3.5 py-2.5 text-sm focus:border-[#00875A] focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Checkout Order Bump Offer */}
+                    <div className="rounded-xl border border-[#E4E7E5] bg-white p-6 space-y-4">
+                      <div className="flex items-center gap-2">
+                        <Sparkles className="h-4 w-4 text-[#00875A]" />
+                        <h2 className="text-base font-semibold text-[#0B0D0C]">
+                          Checkout Order Bump Offer (Bundle Add-On)
+                        </h2>
+                      </div>
+                      <p className="text-xs text-[#525855]">
+                        Show up to 3 add-on products during checkout. When a customer adds one together with their order, the selected reward unlocks automatically.
+                      </p>
+
+                      <label className="flex items-center gap-2.5 text-sm font-semibold text-[#0B0D0C] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={settings.orderBumpEnabled}
+                          onChange={(e) =>
+                            setSettings({ ...settings, orderBumpEnabled: e.target.checked })
+                          }
+                          className="rounded border-[#E4E7E5] text-[#00875A]"
+                        />
+                        Enable Checkout Order Bump Offer
+                      </label>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                        <div className="sm:col-span-3">
+                          <label className="block text-xs font-semibold text-[#0B0D0C] mb-1.5">
+                            Offer Headline Shown at Checkout
+                          </label>
+                          <input
+                            type="text"
+                            value={settings.orderBumpTitle}
+                            onChange={(e) =>
+                              setSettings({ ...settings, orderBumpTitle: e.target.value })
+                            }
+                            placeholder="Add one of these items together to unlock ৳100 OFF!"
+                            className="w-full rounded-lg border border-[#E4E7E5] px-3.5 py-2.5 text-sm focus:border-[#00875A] focus:outline-none"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-[#0B0D0C] mb-1.5">
+                            Reward Type
+                          </label>
+                          <select
+                            value={settings.orderBumpOfferType}
+                            onChange={(e) =>
+                              setSettings({
+                                ...settings,
+                                orderBumpOfferType: e.target.value as OrderBumpOfferType,
+                              })
+                            }
+                            className="w-full rounded-lg border border-[#E4E7E5] bg-white px-3.5 py-2.5 text-sm focus:border-[#00875A] focus:outline-none"
+                          >
+                            <option value="fixed_discount">Discount Amount (৳)</option>
+                            <option value="percent_discount">Percentage Discount (%)</option>
+                            <option value="free_delivery">Free Delivery</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-[#0B0D0C] mb-1.5">
+                            {settings.orderBumpOfferType === 'percent_discount'
+                              ? 'Discount (%)'
+                              : settings.orderBumpOfferType === 'fixed_discount'
+                              ? 'Discount (৳)'
+                              : 'Reward (Free Delivery)'}
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            disabled={settings.orderBumpOfferType === 'free_delivery'}
+                            value={
+                              settings.orderBumpOfferType === 'free_delivery'
+                                ? 0
+                                : settings.orderBumpDiscountValue
+                            }
+                            onChange={(e) =>
+                              setSettings({
+                                ...settings,
+                                orderBumpDiscountValue: Math.max(0, Number(e.target.value)),
+                              })
+                            }
+                            className="w-full rounded-lg border border-[#E4E7E5] px-3.5 py-2.5 text-sm font-mono disabled:bg-[#F8F9F8]"
+                          />
+                        </div>
+
+                        <div className="flex items-end pb-2 text-xs text-[#525855]">
+                          Selected: <strong className="ml-1 text-[#0B0D0C]">{settings.orderBumpProductIds.length} / 3</strong>
+                        </div>
+                      </div>
+
+                      <div>
+                        <p className="text-xs font-semibold text-[#0B0D0C] mb-2">
+                          Select up to 3 Products to Showcase at Checkout:
+                        </p>
+                        {products.length === 0 ? (
+                          <p className="text-xs text-[#525855]">
+                            Sync products from Business Koro first to pick Order Bump items.
+                          </p>
+                        ) : (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-64 overflow-y-auto pr-1">
+                            {products.map((p) => {
+                              const selected = settings.orderBumpProductIds.includes(p.id);
+                              return (
+                                <button
+                                  key={p.id}
+                                  type="button"
+                                  onClick={() => handleToggleBumpProduct(p.id)}
+                                  className={`flex items-center gap-3 rounded-lg border p-2.5 text-left transition-colors cursor-pointer ${
+                                    selected
+                                      ? 'border-[#00875A] bg-emerald-50/60'
+                                      : 'border-[#E4E7E5] bg-white hover:bg-[#F8F9F8]'
+                                  }`}
+                                >
+                                  <img
+                                    src={resolveAssetUrl(p.images[0] || '')}
+                                    alt={p.name}
+                                    className="h-11 w-9 rounded object-cover bg-[#F8F9F8] shrink-0"
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <p className="text-xs font-semibold text-[#0B0D0C] truncate">
+                                      {p.name}
+                                    </p>
+                                    <p className="text-[11px] font-mono text-[#525855]">
+                                      ৳{p.sellingPrice.toLocaleString()} · {p.isPublished ? 'Live' : 'Hidden'}
+                                    </p>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </form>
                 )}

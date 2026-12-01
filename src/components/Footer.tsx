@@ -3,9 +3,23 @@ import { Link } from 'react-router-dom';
 import { useStore } from '../context/StoreContext';
 import { resolveAssetUrl } from '../lib/assets';
 
+function normalizeSocialUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
+
 export const Footer: React.FC = () => {
   const { settings } = useStore();
   const year = new Date().getFullYear();
+
+  const socialItems = [
+    { key: 'facebook', label: 'Facebook', href: normalizeSocialUrl(settings.socialLinks?.facebook || '') },
+    { key: 'instagram', label: 'Instagram', href: normalizeSocialUrl(settings.socialLinks?.instagram || '') },
+    { key: 'tiktok', label: 'TikTok', href: normalizeSocialUrl(settings.socialLinks?.tiktok || '') },
+    { key: 'youtube', label: 'YouTube', href: normalizeSocialUrl(settings.socialLinks?.youtube || '') },
+  ].filter((item) => Boolean(item.href));
 
   return (
     <footer className="bg-[#0B0D0C] text-white border-t border-white/10 overflow-hidden">
@@ -27,6 +41,22 @@ export const Footer: React.FC = () => {
             <p className="font-mono text-xs uppercase tracking-[0.18em] text-neutral-300">
               Minimalist Heavyweight Apparel
             </p>
+
+            {socialItems.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2.5 pt-1" aria-label="Social Media">
+                {socialItems.map((item) => (
+                  <a
+                    key={item.key}
+                    href={item.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center rounded-md border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium text-neutral-200 hover:border-[#00A870] hover:text-white transition-colors"
+                  >
+                    {item.label}
+                  </a>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="sm:min-w-[160px]">
@@ -68,8 +98,14 @@ export const Footer: React.FC = () => {
             © {year} {settings.storeName}. All rights reserved.
           </p>
           <p className="text-neutral-400">
-            Inside Dhaka ৳{settings.deliveryInsideDhaka} · Outside Dhaka ৳
-            {settings.deliveryOutsideDhaka} · Made in Bangladesh
+            {settings.deliveryChargeEnabled ? (
+              <>
+                Inside Dhaka ৳{settings.deliveryInsideDhaka} · Outside Dhaka ৳
+                {settings.deliveryOutsideDhaka} · Made in Bangladesh
+              </>
+            ) : (
+              <>Free Delivery Across Bangladesh · Made in Bangladesh</>
+            )}
           </p>
         </div>
 

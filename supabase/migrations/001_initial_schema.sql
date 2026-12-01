@@ -137,7 +137,14 @@ create table if not exists public.site_settings (
   announcement_speed_seconds integer not null default 26 check (announcement_speed_seconds between 8 and 90),
   delivery_inside_dhaka numeric(10, 2) not null default 70 check (delivery_inside_dhaka >= 0),
   delivery_outside_dhaka numeric(10, 2) not null default 130 check (delivery_outside_dhaka >= 0),
+  delivery_charge_enabled boolean not null default true,
   delivery_charge_paid_by_customer boolean not null default true,
+  social_links jsonb not null default '{"facebook":"","instagram":"","tiktok":"","youtube":""}'::jsonb,
+  order_bump_enabled boolean not null default false,
+  order_bump_title text not null default 'Add one of these items together to unlock a special offer!',
+  order_bump_offer_type text not null default 'fixed_discount' check (order_bump_offer_type in ('fixed_discount', 'percent_discount', 'free_delivery')),
+  order_bump_discount_value numeric(10, 2) not null default 100,
+  order_bump_product_ids jsonb not null default '[]'::jsonb,
   show_sample_reviews boolean not null default true,
   auto_dispatch_supplier boolean not null default true,
   updated_at timestamptz not null default now()
@@ -170,6 +177,11 @@ create table if not exists public.orders (
   delivery_zone text not null check (delivery_zone in ('inside_dhaka', 'outside_dhaka')),
   subtotal numeric(10, 2) not null check (subtotal >= 0),
   delivery_charge numeric(10, 2) not null check (delivery_charge >= 0),
+  coupon_code text,
+  coupon_discount numeric(10, 2) not null default 0,
+  order_bump_applied boolean not null default false,
+  order_bump_discount numeric(10, 2) not null default 0,
+  discount_total numeric(10, 2) not null default 0,
   total_amount numeric(10, 2) not null check (total_amount >= 0),
   status text not null default 'pending' check (status in ('pending', 'confirmed', 'processing', 'shipped', 'delivered', 'cancelled')),
   supplier_sync_status text not null default 'not_sent',
@@ -284,6 +296,31 @@ create table if not exists public.rate_limits (
 
 alter table public.rate_limits enable row level security;
 
+-- 12. Discount Coupons
+create table if not exists public.coupons (
+  id uuid primary key default gen_random_uuid(),
+  code text not null unique,
+  discount_type text not null check (discount_type in ('fixed', 'percent', 'free_delivery')),
+  discount_value numeric(10, 2) not null default 0 check (discount_value >= 0),
+  min_order_amount numeric(10, 2) not null default 0 check (min_order_amount >= 0),
+  is_active boolean not null default true,
+  expires_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+alter table public.coupons enable row level security;
+
+create policy "Public can read active coupons"
+  on public.coupons for select
+  to anon, authenticated
+  using (is_active = true or public.is_admin());
+
+create policy "Only admins can manage coupons"
+  on public.coupons for all
+  to authenticated
+  using (public.is_admin())
+  with check (public.is_admin());
+
 -- Updated_at trigger helper
 create or replace function public.touch_updated_at()
 returns trigger
@@ -316,6 +353,6 @@ insert into public.site_settings (id) values (1) on conflict (id) do nothing;
 
 -- Schema & Table Privileges (RLS policies below still enforce strict access control)
 grant usage on schema public to anon, authenticated;
-grant select on public.site_settings, public.products, public.banners, public.customer_reviews to anon, authenticated;
-grant select, insert, update, delete on public.products, public.product_supplier_costs, public.banners, public.site_settings, public.orders, public.order_items, public.customer_reviews, public.push_subscriptions, public.notification_logs, public.admin_users to authenticated;
+grant select on public.site_settings, public.products, public.banners, public.customer_reviews, public.coupons to anon, authenticated;
+grant select, insert, update, delete on public.products, public.product_supplier_costs, public.banners, public.site_settings, public.orders, public.order_items, public.customer_reviews, public.push_subscriptions, public.notification_logs, public.admin_users, public.coupons to authenticated;
 grant execute on function public.is_admin() to anon, authenticated;
