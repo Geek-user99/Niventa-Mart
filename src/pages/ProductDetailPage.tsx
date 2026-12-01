@@ -5,6 +5,7 @@ import { useStore } from '../context/StoreContext';
 import { SafeImage } from '../components/SafeImage';
 import { ProductCard } from '../components/ProductCard';
 import { SeoHead } from '../components/SeoHead';
+import { trackMetaViewContent } from '../lib/metaPixel';
 
 export const ProductDetailPage: React.FC = () => {
   const { slug } = useParams<{ slug: string }>();
@@ -42,6 +43,7 @@ export const ProductDetailPage: React.FC = () => {
   useEffect(() => {
     if (!product) return;
     recordProductView(product.id);
+    trackMetaViewContent(product);
     setSelectedImageIdx(0);
     setQuantity(1);
     const firstInStock = product.variants.find((v) => v.inStock) || product.variants[0];

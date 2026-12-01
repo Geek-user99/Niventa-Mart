@@ -78,8 +78,11 @@ alter table public.orders
 -- Ensure initial settings row exists
 insert into public.site_settings (id) values (1) on conflict (id) do nothing;
 
--- Explicit Table & Function Grants (RLS still enforces admin/public boundaries)
-grant usage on schema public to anon, authenticated;
+-- Explicit Table, Sequence & Function Grants (RLS still enforces admin/public boundaries)
+grant usage on schema public to anon, authenticated, service_role;
+grant all privileges on all tables in schema public to service_role;
+grant all privileges on all sequences in schema public to service_role;
+grant all privileges on all routines in schema public to service_role;
 grant select on public.site_settings, public.products, public.banners, public.customer_reviews, public.coupons to anon, authenticated;
 grant select, insert, update, delete on public.products, public.product_supplier_costs, public.banners, public.site_settings, public.orders, public.order_items, public.customer_reviews, public.push_subscriptions, public.notification_logs, public.admin_users, public.coupons to authenticated;
-grant execute on function public.is_admin() to anon, authenticated;
+grant execute on function public.is_admin() to anon, authenticated, service_role;

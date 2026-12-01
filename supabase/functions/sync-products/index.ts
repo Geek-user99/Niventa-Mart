@@ -1,6 +1,7 @@
 // Supabase Edge Function: sync-products
 // Required Secrets: SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, BUSINESS_KORO_API_KEY
 // Optional Secret: BUSINESS_KORO_DOMAIN
+// Fetches catalog from Business Koro Storefront API v1 (/api/v1/storefront/products) and syncs to Supabase.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
@@ -42,6 +43,59 @@ function extractSupplierProducts(payload: unknown): Array<Record<string, unknown
   return [];
 }
 
+function normalizeImages(rawImages: unknown): string[] {
+  if (!Array.isArray(rawImages)) return [];
+  return rawImages
+    .map((img) => {
+      if (typeof img === 'string') return img.trim();
+      if (img && typeof img === 'object') {
+        const o = img as Record<string, unknown>;
+        return String(o.url || o.src || o.imageUrl || '').trim();
+      }
+      return '';
+    })
+    .filter(Boolean);
+}
+
+function normalizeCategory(sp: Record<string, unknown>): string {
+  const rawCat = sp.category;
+  if (typeof rawCat === 'string' && rawCat.trim()) return rawCat.trim();
+  if (rawCat && typeof rawCat === 'object') {
+    const catName = (rawCat as Record<string, unknown>).name;
+    if (typeof catName === 'string' && catName.trim()) return catName.trim();
+  }
+  if (typeof sp.categoryName === 'string' && sp.categoryName.trim()) {
+    return sp.categoryName.trim();
+  }
+  return 'Catalog';
+}
+
+function normalizeVariants(rawVariants: unknown): Array<{
+  color: string | null;
+  size: string | null;
+  inStock: boolean;
+}> {
+  if (!Array.isArray(rawVariants)) return [];
+  return rawVariants
+    .filter((v) => v && typeof v === 'object')
+    .map((v) => {
+      const obj = v as Record<string, unknown>;
+      const rawColor = obj.color ?? obj.colorName ?? null;
+      const rawSize = obj.size ?? obj.sizeName ?? null;
+      const inStock =
+        obj.inStock !== undefined
+          ? Boolean(obj.inStock)
+          : obj.stock !== undefined
+          ? Number(obj.stock) > 0
+          : true;
+      return {
+        color: rawColor ? String(rawColor).trim() : null,
+        size: rawSize ? String(rawSize).trim() : null,
+        inStock,
+      };
+    });
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
@@ -50,47 +104,99 @@ Deno.serve(async (req) => {
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
     const anonKey = Deno.env.get('SUPABASE_ANON_KEY')!;
-    const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
+    const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
     const apiKey = Deno.env.get('BUSINESS_KORO_API_KEY');
     const domain = Deno.env.get('BUSINESS_KORO_DOMAIN');
 
     if (!apiKey) {
-      return jsonResponse({ error: 'BUSINESS_KORO_API_KEY secret is not configured in Supabase Edge Function Secrets.' }, 500);
+      return jsonResponse(
+        { error: 'BUSINESS_KORO_API_KEY secret is not configured in Supabase Edge Function Secrets.' },
+        500
+      );
     }
 
-    // Verify caller is an authenticated admin
+    // 1. Verify caller is an authenticated admin
     const authHeader = req.headers.get('Authorization') || '';
     const userClient = createClient(supabaseUrl, anonKey, {
       global: { headers: { Authorization: authHeader } },
+      auth: { persistSession: false, autoRefreshToken: false },
     });
     const { data: userData, error: userErr } = await userClient.auth.getUser();
     if (userErr || !userData.user) {
       return jsonResponse({ error: 'Unauthorized: Please sign in as admin.' }, 401);
     }
 
-    const adminClient = createClient(supabaseUrl, serviceRoleKey);
     const { data: isAdmin, error: adminErr } = await userClient.rpc('is_admin');
-
     if (adminErr || !isAdmin) {
       return jsonResponse({ error: 'Forbidden: Admin access required.' }, 403);
     }
 
-    // Fetch products from Business Koro Storefront API
-    const headers: Record<string, string> = {
+    // 2. Choose working DB client: prefer service_role client, fall back to verified admin userClient
+    // if service_role lacks table GRANT privileges on public tables.
+    const serviceClient = serviceRoleKey
+      ? createClient(supabaseUrl, serviceRoleKey, {
+          auth: { persistSession: false, autoRefreshToken: false },
+        })
+      : null;
+
+    let dbClient = userClient;
+    let existingRows: Array<{
+      id: string;
+      supplier_product_id: string | null;
+      selling_price: number;
+      is_published: boolean;
+    }> = [];
+
+    if (serviceClient) {
+      const probe = await serviceClient
+        .from('products')
+        .select('id, supplier_product_id, selling_price, is_published');
+      if (!probe.error && Array.isArray(probe.data)) {
+        dbClient = serviceClient;
+        existingRows = probe.data;
+      } else {
+        const adminProbe = await userClient
+          .from('products')
+          .select('id, supplier_product_id, selling_price, is_published');
+        if (adminProbe.error) {
+          return jsonResponse(
+            {
+              error: `Database permission error on products table (${probe.error?.message || adminProbe.error.message}). Please run 002_coupons_bumps_social.sql in Supabase SQL Editor.`,
+            },
+            500
+          );
+        }
+        existingRows = adminProbe.data || [];
+      }
+    } else {
+      const adminProbe = await userClient
+        .from('products')
+        .select('id, supplier_product_id, selling_price, is_published');
+      if (adminProbe.error) {
+        return jsonResponse({ error: `Products query failed: ${adminProbe.error.message}` }, 500);
+      }
+      existingRows = adminProbe.data || [];
+    }
+
+    // 3. Fetch products from Business Koro Storefront API v1
+    const bkHeaders: Record<string, string> = {
       'x-api-key': apiKey,
       'Content-Type': 'application/json',
     };
     if (domain) {
-      headers['x-domain'] = domain;
+      bkHeaders['x-domain'] = domain;
     }
 
     const res = await fetch('https://api.businesskoro.com/api/v1/storefront/products', {
       method: 'GET',
-      headers,
+      headers: bkHeaders,
     });
 
     if (res.status === 429) {
-      return jsonResponse({ error: 'Business Koro rate limit reached (20 requests/min). Retry shortly.' }, 429);
+      return jsonResponse(
+        { error: 'Business Koro rate limit reached (20 requests/min). Retry in 1 minute.' },
+        429
+      );
     }
     if (!res.ok) {
       const text = await res.text();
@@ -114,20 +220,33 @@ Deno.serve(async (req) => {
       );
     }
 
-    // Update default delivery charges if provided by supplier API
-    if (payload?.deliveryCharges) {
-      await adminClient
+    // Update default delivery charges if provided by Business Koro API
+    if (payload?.deliveryCharges && typeof payload.deliveryCharges === 'object') {
+      const dc = payload.deliveryCharges as Record<string, unknown>;
+      await dbClient
         .from('site_settings')
         .update({
-          delivery_inside_dhaka: Number(payload.deliveryCharges.insideDhaka ?? 70),
-          delivery_outside_dhaka: Number(payload.deliveryCharges.outsideDhaka ?? 130),
+          delivery_inside_dhaka: Number(dc.insideDhaka ?? 70),
+          delivery_outside_dhaka: Number(dc.outsideDhaka ?? 130),
         })
         .eq('id', 1);
+    }
+
+    const existingBySupplierId = new Map<
+      string,
+      { id: string; selling_price: number; is_published: boolean }
+    >();
+    for (const row of existingRows) {
+      if (row.supplier_product_id) {
+        existingBySupplierId.set(String(row.supplier_product_id), row);
+      }
     }
 
     let created = 0;
     let updated = 0;
     const errors: string[] = [];
+    const costRowsToUpsert: Array<Record<string, unknown>> = [];
+    const nowIso = new Date().toISOString();
 
     for (const sp of supplierProducts) {
       const supplierId = String(sp.id || sp._id || sp.productId || '').trim();
@@ -136,38 +255,25 @@ Deno.serve(async (req) => {
         continue;
       }
 
-      const { data: existing, error: lookupErr } = await adminClient
-        .from('products')
-        .select('id, selling_price, is_published')
-        .eq('supplier_product_id', supplierId)
-        .maybeSingle();
-
-      if (lookupErr) {
-        errors.push(`Lookup failed for ${supplierId}: ${lookupErr.message}`);
-        continue;
-      }
-
+      const existing = existingBySupplierId.get(supplierId);
       const minSellingObj =
         (sp.minimumSellingPrice as Record<string, unknown> | undefined) || {};
       const suggested = Number(sp.suggestedPrice || sp.sellingPrice || sp.price || 0);
       const minCustPays = Number(minSellingObj.customerPaysDelivery || 0);
       const safeDefaultSelling = Math.max(suggested, minCustPays, 0);
-      const images = Array.isArray(sp.images)
-        ? (sp.images as unknown[]).map((img) => String(img)).filter(Boolean)
-        : [];
-      const variants = Array.isArray(sp.variants) ? sp.variants : [];
+      const images = normalizeImages(sp.images);
+      const variants = normalizeVariants(sp.variants);
       const inStock = sp.inStock !== undefined ? Boolean(sp.inStock) : true;
-      const category =
-        typeof sp.category === 'string' && sp.category.trim() ? sp.category.trim() : 'Catalog';
+      const category = normalizeCategory(sp);
 
       if (existing) {
-        const { error: updErr } = await adminClient
+        const { error: updErr } = await dbClient
           .from('products')
           .update({
             images,
             in_stock: inStock,
             variants,
-            last_synced_at: new Date().toISOString(),
+            last_synced_at: nowIso,
           })
           .eq('id', existing.id);
 
@@ -176,7 +282,7 @@ Deno.serve(async (req) => {
           continue;
         }
 
-        const { error: costErr } = await adminClient.from('product_supplier_costs').upsert({
+        costRowsToUpsert.push({
           product_id: existing.id,
           cost_price: Number(sp.costPrice || 0),
           packaging_cost: Number(sp.packagingCost || 0),
@@ -186,20 +292,15 @@ Deno.serve(async (req) => {
           min_price_reseller_outside_dhaka: Number(minSellingObj.resellerPaysDeliveryOutsideDhaka || 0),
           raw_supplier_payload: sp,
         });
-
-        if (costErr) {
-          errors.push(`Cost upsert failed for ${supplierId}: ${costErr.message}`);
-        } else {
-          updated++;
-        }
+        updated++;
       } else {
         const uniqueSlug = slugify(String(sp.name || 'item'), supplierId);
-        const { data: inserted, error: insErr } = await adminClient
+        const { data: inserted, error: insErr } = await dbClient
           .from('products')
           .insert({
             supplier_product_id: supplierId,
             slug: uniqueSlug,
-            name: String(sp.name || 'Untitled Supplier Product'),
+            name: String(sp.name || 'Untitled Supplier Product').trim(),
             category,
             description: String(sp.description || ''),
             images,
@@ -208,17 +309,19 @@ Deno.serve(async (req) => {
             variants,
             is_published: true,
             is_featured: false,
-            last_synced_at: new Date().toISOString(),
+            last_synced_at: nowIso,
           })
           .select('id')
           .single();
 
         if (insErr || !inserted) {
-          errors.push(`Insert failed for "${String(sp.name || supplierId)}": ${insErr?.message || 'unknown error'}`);
+          errors.push(
+            `Insert failed for "${String(sp.name || supplierId)}": ${insErr?.message || 'unknown error'}`
+          );
           continue;
         }
 
-        const { error: costErr } = await adminClient.from('product_supplier_costs').upsert({
+        costRowsToUpsert.push({
           product_id: inserted.id,
           cost_price: Number(sp.costPrice || 0),
           packaging_cost: Number(sp.packagingCost || 0),
@@ -228,11 +331,17 @@ Deno.serve(async (req) => {
           min_price_reseller_outside_dhaka: Number(minSellingObj.resellerPaysDeliveryOutsideDhaka || 0),
           raw_supplier_payload: sp,
         });
-
-        if (costErr) {
-          errors.push(`Cost insert failed for ${supplierId}: ${costErr.message}`);
-        }
         created++;
+      }
+    }
+
+    // Batch upsert private supplier costs
+    if (costRowsToUpsert.length > 0) {
+      const { error: costErr } = await dbClient
+        .from('product_supplier_costs')
+        .upsert(costRowsToUpsert, { onConflict: 'product_id' });
+      if (costErr) {
+        errors.push(`Supplier cost upsert warning: ${costErr.message}`);
       }
     }
 

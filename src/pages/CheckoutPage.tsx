@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Check,
@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { submitOrder, validateCouponCode, type OrderConfirmation } from '../lib/api';
+import { trackMetaInitiateCheckout, trackMetaPurchase } from '../lib/metaPixel';
 import type { Coupon, Product } from '../types/store';
 import { SafeImage } from '../components/SafeImage';
 import { SeoHead } from '../components/SeoHead';
@@ -143,6 +144,14 @@ export const CheckoutPage: React.FC = () => {
   const discountTotal = orderBumpDiscount + couponDiscount;
   const totalPayable = Math.max(0, cartSubtotal - discountTotal) + deliveryCharge;
 
+  const initiatedCheckoutRef = useRef(false);
+  useEffect(() => {
+    if (cart.length > 0 && !confirmation && !initiatedCheckoutRef.current) {
+      initiatedCheckoutRef.current = true;
+      trackMetaInitiateCheckout(cart, totalPayable);
+    }
+  }, [cart, confirmation, totalPayable]);
+
   const handleDivisionChange = (div: string) => {
     setCustomerDivision(div);
     if (div === 'Dhaka') {
@@ -210,6 +219,7 @@ export const CheckoutPage: React.FC = () => {
         })),
       });
       setConfirmation(order);
+      trackMetaPurchase(order);
       clearCart();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to complete your order.');

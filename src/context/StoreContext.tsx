@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { fetchStorefrontBootstrap } from '../lib/api';
+import { trackMetaAddToCart } from '../lib/metaPixel';
 import type { Banner, CartItem, CustomerReview, Product, SiteSettings } from '../types/store';
 
 interface StoreContextValue {
@@ -123,6 +124,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [recentlyViewedIds]);
 
   const addToCart = useCallback((item: CartItem, openDrawer = true) => {
+    trackMetaAddToCart(item);
     setCart((prev) => {
       const idx = prev.findIndex(
         (c) =>
