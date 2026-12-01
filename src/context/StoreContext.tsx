@@ -50,7 +50,7 @@ const DEFAULT_SETTINGS: SiteSettings = {
   orderBumpDiscountValue: 100,
   orderBumpProductIds: [],
   showSampleReviews: true,
-  autoDispatchSupplier: true,
+  autoDispatchSupplier: false,
 };
 
 const StoreContext = createContext<StoreContextValue | null>(null);

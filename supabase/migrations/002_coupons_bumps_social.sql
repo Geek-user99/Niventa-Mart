@@ -75,8 +75,10 @@ alter table public.orders
   add column if not exists order_bump_discount numeric(10, 2) not null default 0,
   add column if not exists discount_total numeric(10, 2) not null default 0;
 
--- Ensure initial settings row exists
+-- Ensure initial settings row exists and disable automatic supplier dispatch so admin confirms orders first
 insert into public.site_settings (id) values (1) on conflict (id) do nothing;
+alter table public.site_settings alter column auto_dispatch_supplier set default false;
+update public.site_settings set auto_dispatch_supplier = false where id = 1;
 
 -- Explicit Table, Sequence & Function Grants (RLS still enforces admin/public boundaries)
 grant usage on schema public to anon, authenticated, service_role;

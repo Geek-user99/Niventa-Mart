@@ -146,7 +146,7 @@ create table if not exists public.site_settings (
   order_bump_discount_value numeric(10, 2) not null default 100,
   order_bump_product_ids jsonb not null default '[]'::jsonb,
   show_sample_reviews boolean not null default true,
-  auto_dispatch_supplier boolean not null default true,
+  auto_dispatch_supplier boolean not null default false,
   updated_at timestamptz not null default now()
 );
 

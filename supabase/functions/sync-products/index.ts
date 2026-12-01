@@ -295,12 +295,18 @@ Deno.serve(async (req) => {
         updated++;
       } else {
         const uniqueSlug = slugify(String(sp.name || 'item'), supplierId);
+        const productName = String(sp.name || 'Untitled Supplier Product').trim();
+        const isFashionItem =
+          /\b(fashion|apparel|clothing|hoodie|hoodies|t-shirt|tshirt|t-shirts|tee|tees|shirt|shirts|polo|jacket|jackets|panjabi|punjabi|pant|pants|trouser|trousers|jogger|joggers|jeans|denim|jersey|sweater|sweatshirt|kurti|saree|kamiz|three[- ]piece|combo|combos|wear|garment|outfit|dropshoulder|drop\s*shoulder|oversized|fleece|gsm)\b/i.test(
+            `${category} ${productName}`
+          );
+
         const { data: inserted, error: insErr } = await dbClient
           .from('products')
           .insert({
             supplier_product_id: supplierId,
             slug: uniqueSlug,
-            name: String(sp.name || 'Untitled Supplier Product').trim(),
+            name: productName,
             category,
             description: String(sp.description || ''),
             images,
@@ -309,6 +315,7 @@ Deno.serve(async (req) => {
             variants,
             is_published: true,
             is_featured: false,
+            display_order: isFashionItem ? 10 : 200,
             last_synced_at: nowIso,
           })
           .select('id')

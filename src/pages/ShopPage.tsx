@@ -2,6 +2,7 @@ import React, { useMemo, useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { ArrowRight, Search, SlidersHorizontal } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { sortStorefrontProducts } from '../lib/catalogOrder';
 import { ProductCard } from '../components/ProductCard';
 import { SafeImage } from '../components/SafeImage';
 import { SeoHead } from '../components/SeoHead';
@@ -23,14 +24,16 @@ export const ShopPage: React.FC<{ categoriesView?: boolean }> = ({ categoriesVie
     setSelectedCategory(searchParams.get('category') || 'All');
   }, [searchParams]);
 
+  const orderedProducts = useMemo(() => sortStorefrontProducts(products), [products]);
+
   const categories = useMemo(() => {
-    const unique = Array.from(new Set(products.map((p) => p.category)));
+    const unique = Array.from(new Set(orderedProducts.map((p) => p.category)));
     return ['All', ...unique];
-  }, [products]);
+  }, [orderedProducts]);
 
   const categoryCards = useMemo(() => {
     const map = new Map<string, { name: string; count: number; image: string | null }>();
-    for (const p of products) {
+    for (const p of orderedProducts) {
       const existing = map.get(p.category);
       if (existing) {
         existing.count += 1;
@@ -39,10 +42,10 @@ export const ShopPage: React.FC<{ categoriesView?: boolean }> = ({ categoriesVie
       }
     }
     return Array.from(map.values());
-  }, [products]);
+  }, [orderedProducts]);
 
   const filtered = useMemo(() => {
-    let list = [...products];
+    let list = [...orderedProducts];
     if (selectedCategory !== 'All') {
       list = list.filter((p) => p.category.toLowerCase() === selectedCategory.toLowerCase());
     }
@@ -62,9 +65,14 @@ export const ShopPage: React.FC<{ categoriesView?: boolean }> = ({ categoriesVie
       list.sort((a, b) => a.sellingPrice - b.sellingPrice);
     } else if (sortBy === 'price-desc') {
       list.sort((a, b) => b.sellingPrice - a.sellingPrice);
+    } else {
+      list.sort((a, b) => {
+        if (a.isFeatured !== b.isFeatured) return a.isFeatured ? -1 : 1;
+        return 0;
+      });
     }
     return list;
-  }, [products, selectedCategory, query, inStockOnly, sortBy]);
+  }, [orderedProducts, selectedCategory, query, inStockOnly, sortBy]);
 
   const handleCategoryChange = (cat: string) => {
     setSelectedCategory(cat);
@@ -103,7 +111,7 @@ export const ShopPage: React.FC<{ categoriesView?: boolean }> = ({ categoriesVie
           </p>
         </div>
 
-        {/* Visual Editorial Category Tiles when viewing /categories */}
+        {/* Visual Editorial Category Tiles (Landscape Height < Width) */}
         {categoriesView && categoryCards.length > 0 && (
           <div className="py-8 border-b border-[#E4E7E5] grid grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-6">
             {categoryCards.map((cat) => {
@@ -113,7 +121,7 @@ export const ShopPage: React.FC<{ categoriesView?: boolean }> = ({ categoriesVie
                   key={cat.name}
                   type="button"
                   onClick={() => handleCategoryChange(isSelected ? 'All' : cat.name)}
-                  className={`group relative aspect-[4/3] overflow-hidden rounded-md border text-left cursor-pointer transition-all ${
+                  className={`group relative aspect-[16/10] overflow-hidden rounded-md border text-left cursor-pointer transition-all ${
                     isSelected
                       ? 'border-[#00875A] ring-2 ring-[#00875A]/30'
                       : 'border-[#E4E7E5] hover:border-[#0B0D0C]/40'
@@ -126,17 +134,17 @@ export const ShopPage: React.FC<{ categoriesView?: boolean }> = ({ categoriesVie
                     className="h-full w-full object-cover object-center transition-transform duration-500 ease-out group-hover:scale-[1.03]"
                   />
                   <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0B0D0C]/85 via-[#0B0D0C]/25 to-transparent" />
-                  <div className="absolute inset-x-0 bottom-0 p-4 sm:p-5 flex items-end justify-between gap-2">
-                    <div>
-                      <p className="text-[11px] font-medium text-white/75 tabular-nums">
+                  <div className="absolute inset-x-0 bottom-0 p-3 sm:p-5 flex items-end justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-[10px] sm:text-xs font-medium text-white/75 tabular-nums">
                         {cat.count} {cat.count === 1 ? 'Product' : 'Products'}
                       </p>
-                      <h2 className="font-display text-base sm:text-xl font-semibold text-white">
+                      <h2 className="font-display text-sm sm:text-xl font-semibold text-white truncate">
                         {cat.name}
                       </h2>
                     </div>
                     <span
-                      className={`inline-flex h-8 w-8 items-center justify-center rounded-full border transition-colors ${
+                      className={`inline-flex h-7 w-7 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-full border transition-colors ${
                         isSelected
                           ? 'border-[#00875A] bg-[#00875A] text-white'
                           : 'border-white/30 bg-white/10 text-white group-hover:border-[#00875A] group-hover:bg-[#00875A]'

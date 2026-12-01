@@ -139,7 +139,7 @@ function mapSettingsRow(row: Record<string, unknown>): SiteSettings {
     orderBumpDiscountValue: Number(row.order_bump_discount_value ?? 100),
     orderBumpProductIds: rawBumpIds,
     showSampleReviews: Boolean(row.show_sample_reviews ?? true),
-    autoDispatchSupplier: Boolean(row.auto_dispatch_supplier ?? true),
+    autoDispatchSupplier: Boolean(row.auto_dispatch_supplier ?? false),
   };
 }
 
@@ -387,7 +387,7 @@ export async function fetchStorefrontBootstrap(): Promise<StorefrontBootstrap> {
           orderBumpDiscountValue: 100,
           orderBumpProductIds: [],
           showSampleReviews: true,
-          autoDispatchSupplier: true,
+          autoDispatchSupplier: false,
         };
 
     const dbBanners = (bannersRes.data || []).map((b) => mapBannerRow(b as Record<string, unknown>));
@@ -917,6 +917,42 @@ export async function adminUpdateOrderStatus(token: string, orderId: string, sta
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Failed to update order status.');
+}
+
+export async function adminDispatchOrder(
+  token: string,
+  orderId: string
+): Promise<{
+  success: boolean;
+  supplierSyncStatus: string;
+  supplierOrderIds: string[];
+  status: OrderStatus;
+  error?: string;
+}> {
+  if (isSupabaseConfigured) {
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/dispatch-order`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        apikey: SUPABASE_ANON_KEY,
+      },
+      body: JSON.stringify({ orderId }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `Failed to dispatch order (${res.status}).`);
+    }
+    return data;
+  }
+
+  const res = await fetch(`/api/admin/orders/${encodeURIComponent(orderId)}/dispatch`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to dispatch order to Business Koro.');
+  return data;
 }
 
 export async function adminSavePushSubscription(

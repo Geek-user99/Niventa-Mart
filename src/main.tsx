@@ -12,4 +12,10 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
   });
 }
 
+// Suppress automatic browser install banners/popups across the site;
+// admin can still install manually from browser 3-dot menu on /admin.
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+});
+
 createRoot(document.getElementById('root')!).render(<App />);

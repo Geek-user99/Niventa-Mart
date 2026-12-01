@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { sortStorefrontProducts } from '../lib/catalogOrder';
 import { HeroCarousel } from '../components/HeroCarousel';
 import { ProductCard } from '../components/ProductCard';
 import { ReviewsMarquee } from '../components/ReviewsMarquee';
@@ -11,30 +12,42 @@ import { SeoHead } from '../components/SeoHead';
 export const HomePage: React.FC = () => {
   const { products, loading } = useStore();
 
-  // Keep primary two featured products first, followed by remaining featured items
-  const featuredProducts = products.filter((p) => p.isFeatured);
-  const displayFeatured =
-    featuredProducts.length > 0 ? featuredProducts.slice(0, 6) : products.slice(0, 6);
+  const orderedProducts = useMemo(() => sortStorefrontProducts(products), [products]);
 
-  // Extract dynamic categories from published catalog
-  const categoryMap = new Map<string, { name: string; count: number; image: string | null }>();
-  for (const p of products) {
-    const existing = categoryMap.get(p.category);
-    if (existing) {
-      existing.count += 1;
-    } else {
-      categoryMap.set(p.category, {
-        name: p.category,
-        count: 1,
-        image: p.images[0] || null,
-      });
+  // Featured products curated in Admin (ordered by displayOrder), or top fashion/ordered products
+  const featuredProducts = useMemo(
+    () => orderedProducts.filter((p) => p.isFeatured),
+    [orderedProducts]
+  );
+  const displayFeatured = useMemo(
+    () => (featuredProducts.length > 0 ? featuredProducts.slice(0, 6) : orderedProducts.slice(0, 6)),
+    [featuredProducts, orderedProducts]
+  );
+
+  // Extract dynamic categories in priority order (fashion categories appear first)
+  const categories = useMemo(() => {
+    const categoryMap = new Map<string, { name: string; count: number; image: string | null }>();
+    for (const p of orderedProducts) {
+      const existing = categoryMap.get(p.category);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        categoryMap.set(p.category, {
+          name: p.category,
+          count: 1,
+          image: p.images[0] || null,
+        });
+      }
     }
-  }
-  const categories = Array.from(categoryMap.values());
+    return Array.from(categoryMap.values());
+  }, [orderedProducts]);
 
-  // New Arrivals / More Products (include non-featured or full catalog beyond first two)
-  const moreProducts =
-    products.length > 2 ? products.slice(2, 10) : products;
+  // Remaining products not already shown in Featured Collection
+  const moreProducts = useMemo(() => {
+    const featuredIds = new Set(displayFeatured.map((p) => p.id));
+    const remaining = orderedProducts.filter((p) => !featuredIds.has(p.id));
+    return remaining.length > 0 ? remaining.slice(0, 9) : orderedProducts.slice(0, 9);
+  }, [orderedProducts, displayFeatured]);
 
   return (
     <>
@@ -85,7 +98,7 @@ export const HomePage: React.FC = () => {
         )}
       </section>
 
-      {/* 5. Product Categories */}
+      {/* 5. Product Categories (Wide Landscape Cards: Height < Width) */}
       {categories.length > 0 && (
         <section className="border-t border-[#E4E7E5] bg-[#F8F9F8] py-14 sm:py-16">
           <div className="mx-auto max-w-[1280px] px-4 sm:px-6 lg:px-8">
@@ -111,7 +124,7 @@ export const HomePage: React.FC = () => {
                 <Link
                   key={cat.name}
                   to={`/shop?category=${encodeURIComponent(cat.name)}`}
-                  className="group relative aspect-[3/4] overflow-hidden rounded-md border border-[#E4E7E5] bg-[#161918] block"
+                  className="group relative aspect-[16/10] overflow-hidden rounded-md border border-[#E4E7E5] bg-[#161918] block"
                 >
                   <SafeImage
                     src={cat.image}
@@ -119,18 +132,18 @@ export const HomePage: React.FC = () => {
                     loading="lazy"
                     className="h-full w-full object-cover object-center transition-transform duration-500 ease-out group-hover:scale-[1.03]"
                   />
-                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0B0D0C]/85 via-[#0B0D0C]/20 to-transparent" />
-                  <div className="absolute inset-x-0 bottom-0 p-4 sm:p-6 flex items-end justify-between gap-3">
+                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0B0D0C]/85 via-[#0B0D0C]/25 to-transparent" />
+                  <div className="absolute inset-x-0 bottom-0 p-3 sm:p-5 flex items-end justify-between gap-2.5">
                     <div className="min-w-0">
-                      <p className="text-[11px] sm:text-xs font-medium text-white/75 tabular-nums">
+                      <p className="text-[10px] sm:text-xs font-medium text-white/75 tabular-nums">
                         {cat.count} {cat.count === 1 ? 'Product' : 'Products'}
                       </p>
-                      <h3 className="mt-0.5 font-display text-lg sm:text-2xl font-semibold tracking-tight text-white truncate">
+                      <h3 className="mt-0.5 font-display text-sm sm:text-xl font-semibold tracking-tight text-white truncate">
                         {cat.name}
                       </h3>
                     </div>
-                    <span className="inline-flex h-8 w-8 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-full border border-white/30 bg-white/10 text-white transition-colors group-hover:border-[#00875A] group-hover:bg-[#00875A]">
-                      <ArrowRight className="h-4 w-4" />
+                    <span className="inline-flex h-7 w-7 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-full border border-white/30 bg-white/10 text-white transition-colors group-hover:border-[#00875A] group-hover:bg-[#00875A]">
+                      <ArrowRight className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                     </span>
                   </div>
                 </Link>

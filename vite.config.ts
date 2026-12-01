@@ -24,10 +24,10 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: `${base}admin`,
-          name: 'Niventa Mart Admin',
+          name: 'Niventa Mart',
           short_name: 'Niventa',
           description:
-            'Niventa Mart store & admin console for orders, supplier sync, and storefront management.',
+            'Niventa Mart storefront and operations app.',
           theme_color: '#00875A',
           background_color: '#FFFFFF',
           display: 'standalone',

@@ -205,7 +205,7 @@ function getInitialStoreData(): StoreData {
       orderBumpDiscountValue: 100,
       orderBumpProductIds: ['prod-dropshoulder-tee', 'prod-solid-hoodie-350'],
       showSampleReviews: true,
-      autoDispatchSupplier: true,
+      autoDispatchSupplier: false,
     },
     banners: [
       {
@@ -1301,12 +1301,19 @@ async function startServer() {
           };
           updated++;
         } else {
+          const prodCategory =
+            typeof sp.category === 'string' && sp.category.trim() ? sp.category.trim() : 'Catalog';
+          const prodName = String(sp.name || 'Supplier Product');
+          const isFashion =
+            /\b(fashion|apparel|clothing|hoodie|hoodies|t-shirt|tshirt|t-shirts|tee|tees|shirt|shirts|polo|jacket|jackets|panjabi|punjabi|pant|pants|trouser|trousers|jogger|joggers|jeans|denim|jersey|sweater|sweatshirt|kurti|saree|kamiz|three[- ]piece|combo|combos|wear|garment|outfit|dropshoulder|drop\s*shoulder|oversized|fleece|gsm)\b/i.test(
+              `${prodCategory} ${prodName}`
+            );
           store.products.push({
             id: crypto.randomUUID(),
             supplierProductId: supplierId,
             slug: `${slugify(String(sp.name || 'item'), supplierId)}-${supplierId.slice(-6)}`,
-            name: String(sp.name || 'Supplier Product'),
-            category: typeof sp.category === 'string' && sp.category.trim() ? sp.category.trim() : 'Catalog',
+            name: prodName,
+            category: prodCategory,
             description: String(sp.description || ''),
             images: Array.isArray(sp.images) ? sp.images : [],
             sellingPrice: safeSelling,
@@ -1315,7 +1322,7 @@ async function startServer() {
             variants: Array.isArray(sp.variants) ? sp.variants : [],
             isPublished: true,
             isFeatured: false,
-            displayOrder: store.products.length + 1,
+            displayOrder: isFashion ? 10 : 200,
             lastSyncedAt: nowIso,
             costPrice: Number(sp.costPrice || 0),
             packagingCost: Number(sp.packagingCost || 0),
@@ -1358,6 +1365,115 @@ async function startServer() {
     order.status = status as StoredOrder['status'];
     saveStore(store);
     res.json({ order });
+  });
+
+  app.post('/api/admin/orders/:id/dispatch', requireAdmin, async (req, res) => {
+    const bkKey = process.env.BUSINESS_KORO_API_KEY;
+    if (!bkKey) {
+      res.status(400).json({ error: 'BUSINESS_KORO_API_KEY is not configured in server secrets.' });
+      return;
+    }
+    const store = loadStore();
+    const order = store.orders.find((o) => o.id === req.params.id);
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    if (order.status === 'cancelled') {
+      res.status(400).json({ error: 'Cancelled orders cannot be sent to Business Koro.' });
+      return;
+    }
+    if (order.supplierSyncStatus === 'dispatched' && order.supplierOrderIds.length > 0) {
+      res.status(400).json({ error: 'This order has already been dispatched to Business Koro.' });
+      return;
+    }
+
+    const dispatchable = order.items.filter((vi) => Boolean(vi.supplierProductId));
+    if (dispatchable.length === 0) {
+      res.status(400).json({
+        error: 'This order contains no Business Koro synced products. Fulfill custom items manually.',
+      });
+      return;
+    }
+
+    const headers: Record<string, string> = {
+      'x-api-key': bkKey,
+      'Content-Type': 'application/json',
+    };
+    if (process.env.BUSINESS_KORO_DOMAIN) headers['x-domain'] = process.env.BUSINESS_KORO_DOMAIN;
+
+    let anyError = false;
+    let firstError = '';
+    for (let i = 0; i < dispatchable.length; i++) {
+      const item = dispatchable[i];
+      for (let unit = 0; unit < item.quantity; unit++) {
+        const payload: Record<string, unknown> = {
+          productId: item.supplierProductId,
+          customerName: order.customerName,
+          customerPhone: order.customerPhone,
+          customerAddress: order.customerAddress,
+          customerDivision: order.customerDivision,
+          customerDistrict: order.customerDistrict,
+          customerArea: order.customerArea,
+          sellingPrice: item.unitPrice,
+          deliveryChargePaidByCustomer:
+            order.deliveryCharge > 0 && store.settings.deliveryChargePaidByCustomer,
+          customerNote: order.customerNote || `Order ${order.orderNumber}`,
+        };
+        if (item.selectedColor) payload.color = item.selectedColor;
+        if (item.selectedSize) payload.size = item.selectedSize;
+        if (i > 0 || unit > 0 || order.supplierOrderIds.length > 0) payload.allowDuplicate = true;
+
+        try {
+          const bkRes = await fetch('https://api.businesskoro.com/api/v1/storefront/orders', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(payload),
+          });
+          const bkJson = await bkRes.json().catch(() => ({}));
+          order.supplierLastResponse = bkJson;
+          const supId = bkJson?.data?.id || bkJson?.id || bkJson?.orderId;
+          if (bkRes.ok && supId) {
+            if (!order.supplierOrderIds.includes(String(supId))) {
+              order.supplierOrderIds.push(String(supId));
+            }
+          } else {
+            anyError = true;
+            if (!firstError) {
+              firstError = String(
+                bkJson?.message || bkJson?.error || `Business Koro returned HTTP ${bkRes.status}`
+              );
+            }
+          }
+        } catch (err) {
+          anyError = true;
+          firstError = err instanceof Error ? err.message : 'Network error calling Business Koro';
+        }
+      }
+    }
+
+    order.supplierSyncStatus = anyError
+      ? order.supplierOrderIds.length > 0
+        ? 'partial_or_failed'
+        : 'failed'
+      : 'dispatched';
+    if (!anyError && order.status === 'pending') {
+      order.status = 'confirmed';
+    }
+    saveStore(store);
+
+    if (anyError && order.supplierOrderIds.length === 0) {
+      res.status(502).json({ error: firstError || 'Failed to dispatch order.' });
+      return;
+    }
+
+    res.json({
+      success: !anyError,
+      supplierSyncStatus: order.supplierSyncStatus,
+      supplierOrderIds: order.supplierOrderIds,
+      status: order.status,
+      error: firstError || undefined,
+    });
   });
 
   app.get('/api/admin/orders/:id/supplier-status', requireAdmin, async (req, res) => {

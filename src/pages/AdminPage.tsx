@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  ArrowUp,
   Bell,
   BellOff,
   Check,
@@ -10,6 +11,8 @@ import {
   LogOut,
   Package,
   RefreshCw,
+  Search,
+  Send,
   Settings,
   Share2,
   Shield,
@@ -22,6 +25,7 @@ import {
   adminBootstrapLocal,
   adminCreateCoupon,
   adminDeleteCoupon,
+  adminDispatchOrder,
   adminFetchDashboard,
   adminLogin,
   adminSavePushSubscription,
@@ -34,6 +38,7 @@ import {
   adminUpdateSettings,
   getAdminAuthMode,
 } from '../lib/api';
+import { isFashionProduct, sortStorefrontProducts } from '../lib/catalogOrder';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type {
   AdminProduct,
@@ -44,7 +49,6 @@ import type {
   OrderStatus,
   SiteSettings,
 } from '../types/store';
-import { PWAInstallButton } from '../components/PWAInstallButton';
 import { SeoHead } from '../components/SeoHead';
 import { useStore } from '../context/StoreContext';
 import { resolveAssetUrl } from '../lib/assets';
@@ -112,6 +116,10 @@ export const AdminPage: React.FC = () => {
   const [orderStatusFilter, setOrderStatusFilter] = useState<string>('all');
   const [orderQuery, setOrderQuery] = useState('');
   const [selectedOrder, setSelectedOrder] = useState<OrderRecord | null>(null);
+  const [dispatchingOrderId, setDispatchingOrderId] = useState<string | null>(null);
+  const [productQuery, setProductQuery] = useState('');
+  const [productFilter, setProductFilter] = useState<'all' | 'featured' | 'fashion'>('all');
+  const [reorderingFashion, setReorderingFashion] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
 
@@ -289,6 +297,80 @@ export const AdminPage: React.FC = () => {
     }
   };
 
+  const handleDispatchOrder = async (orderId: string) => {
+    if (!token) return;
+    setDispatchingOrderId(orderId);
+    try {
+      const res = await adminDispatchOrder(token, orderId);
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === orderId
+            ? {
+                ...o,
+                status: res.status || o.status,
+                supplierSyncStatus: res.supplierSyncStatus,
+                supplierOrderIds: res.supplierOrderIds,
+              }
+            : o
+        )
+      );
+      if (selectedOrder?.id === orderId) {
+        setSelectedOrder((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: res.status || prev.status,
+                supplierSyncStatus: res.supplierSyncStatus,
+                supplierOrderIds: res.supplierOrderIds,
+              }
+            : null
+        );
+      }
+      if (res.success) {
+        showToast(
+          'ok',
+          `Confirmed & sent to Business Koro (${res.supplierOrderIds.join(', ') || 'OK'}).`
+        );
+      } else {
+        showToast('err', res.error || 'Partially dispatched to Business Koro.');
+      }
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Failed to send order to Business Koro.');
+    } finally {
+      setDispatchingOrderId(null);
+    }
+  };
+
+  const handlePrioritizeFashionFirst = async () => {
+    if (!token || products.length === 0) return;
+    setReorderingFashion(true);
+    try {
+      const fashionList = products.filter((p) => !p.isFeatured && isFashionProduct(p));
+      const nonFashionList = products.filter((p) => !p.isFeatured && !isFashionProduct(p));
+      const updates: Array<{ id: string; displayOrder: number }> = [];
+
+      fashionList.forEach((p, idx) => {
+        const nextOrder = 10 + idx;
+        if (p.displayOrder !== nextOrder) updates.push({ id: p.id, displayOrder: nextOrder });
+      });
+      nonFashionList.forEach((p, idx) => {
+        const nextOrder = 200 + idx;
+        if (p.displayOrder !== nextOrder) updates.push({ id: p.id, displayOrder: nextOrder });
+      });
+
+      for (const u of updates) {
+        await adminUpdateProduct(token, u.id, { displayOrder: u.displayOrder });
+      }
+      await loadDashboard(token);
+      await refreshStorefront();
+      showToast('ok', `Fashion items prioritized first (${fashionList.length} fashion items).`);
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Failed to reorder catalog.');
+    } finally {
+      setReorderingFashion(false);
+    }
+  };
+
   const handleCreateCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token || !newCoupon.code.trim()) return;
@@ -435,6 +517,22 @@ export const AdminPage: React.FC = () => {
     });
   }, [orders, orderStatusFilter, orderQuery]);
 
+  const filteredProducts = useMemo(() => {
+    let list = sortStorefrontProducts(products);
+    if (productFilter === 'featured') {
+      list = list.filter((p) => p.isFeatured);
+    } else if (productFilter === 'fashion') {
+      list = list.filter((p) => isFashionProduct(p));
+    }
+    if (productQuery.trim()) {
+      const q = productQuery.trim().toLowerCase();
+      list = list.filter(
+        (p) => p.name.toLowerCase().includes(q) || p.category.toLowerCase().includes(q)
+      );
+    }
+    return list;
+  }, [products, productFilter, productQuery]);
+
   const metrics = useMemo(() => {
     const pendingCount = orders.filter((o) => o.status === 'pending').length;
     const totalRevenue = orders
@@ -466,7 +564,6 @@ export const AdminPage: React.FC = () => {
                 alt="Niventa Mart"
                 className="h-8 w-auto object-contain"
               />
-              <PWAInstallButton />
             </div>
 
             <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#00875A]">
@@ -582,7 +679,6 @@ export const AdminPage: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
-            <PWAInstallButton />
             <Link
               to="/"
               className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-[#E4E7E5] px-3 py-1.5 text-xs font-medium text-[#0B0D0C] hover:bg-[#F8F9F8] whitespace-nowrap"
@@ -768,7 +864,14 @@ export const AdminPage: React.FC = () => {
                 {activeTab === 'orders' && (
                   <div className="space-y-5">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <h1 className="text-xl sm:text-2xl font-bold text-[#0B0D0C]">Orders</h1>
+                      <div>
+                        <h1 className="text-xl sm:text-2xl font-bold text-[#0B0D0C]">Orders</h1>
+                        <p className="text-xs text-[#525855] mt-0.5">
+                          {settings?.autoDispatchSupplier
+                            ? 'Auto-dispatch ON: New orders forward automatically to Business Koro.'
+                            : 'Review-Before-Dispatch Active: Verify customer first, then click Confirm & Send to BK.'}
+                        </p>
+                      </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <input
                           type="search"
@@ -805,60 +908,110 @@ export const AdminPage: React.FC = () => {
                               <th className="px-4 py-3">Customer</th>
                               <th className="px-4 py-3">Zone</th>
                               <th className="px-4 py-3 text-right">Total</th>
-                              <th className="px-4 py-3">Supplier Sync</th>
+                              <th className="px-4 py-3">Business Koro</th>
                               <th className="px-4 py-3">Status</th>
+                              <th className="px-4 py-3 text-right">Dispatch</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-[#E4E7E5]">
-                            {filteredOrders.map((order) => (
-                              <tr
-                                key={order.id}
-                                onClick={() => setSelectedOrder(order)}
-                                className="hover:bg-[#F8F9F8] cursor-pointer"
-                              >
-                                <td className="px-4 py-3">
-                                  <p className="font-mono text-xs font-semibold text-[#0B0D0C]">
-                                    {order.orderNumber}
-                                  </p>
-                                  <p className="text-[11px] text-[#525855]">
-                                    {new Date(order.createdAt).toLocaleDateString()}
-                                  </p>
-                                </td>
-                                <td className="px-4 py-3">
-                                  <p className="font-medium text-[#0B0D0C]">{order.customerName}</p>
-                                  <p className="font-mono text-xs text-[#525855]">
-                                    {order.customerPhone}
-                                  </p>
-                                </td>
-                                <td className="px-4 py-3 text-xs text-[#525855]">
-                                  {order.customerArea}, {order.customerDistrict}
-                                </td>
-                                <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums">
-                                  ৳{order.totalAmount.toLocaleString()}
-                                </td>
-                                <td className="px-4 py-3 text-xs text-[#525855]">
-                                  {order.supplierSyncStatus}
-                                </td>
-                                <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
-                                  <select
-                                    value={order.status}
-                                    onChange={(e) =>
-                                      handleOrderStatusChange(
-                                        order.id,
-                                        e.target.value as OrderStatus
-                                      )
-                                    }
-                                    className="rounded-md border border-[#E4E7E5] bg-white px-2 py-1 text-xs font-medium cursor-pointer"
+                            {filteredOrders.map((order) => {
+                              const alreadySent =
+                                order.supplierSyncStatus === 'dispatched' &&
+                                order.supplierOrderIds.length > 0;
+                              const isFailed =
+                                order.supplierSyncStatus === 'failed' ||
+                                order.supplierSyncStatus === 'partial_or_failed';
+
+                              return (
+                                <tr
+                                  key={order.id}
+                                  onClick={() => setSelectedOrder(order)}
+                                  className="hover:bg-[#F8F9F8] cursor-pointer"
+                                >
+                                  <td className="px-4 py-3">
+                                    <p className="font-mono text-xs font-semibold text-[#0B0D0C]">
+                                      {order.orderNumber}
+                                    </p>
+                                    <p className="text-[11px] text-[#525855]">
+                                      {new Date(order.createdAt).toLocaleDateString()}
+                                    </p>
+                                  </td>
+                                  <td className="px-4 py-3">
+                                    <p className="font-medium text-[#0B0D0C]">{order.customerName}</p>
+                                    <p className="font-mono text-xs text-[#525855]">
+                                      {order.customerPhone}
+                                    </p>
+                                  </td>
+                                  <td className="px-4 py-3 text-xs text-[#525855]">
+                                    {order.customerArea}, {order.customerDistrict}
+                                  </td>
+                                  <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums">
+                                    ৳{order.totalAmount.toLocaleString()}
+                                  </td>
+                                  <td className="px-4 py-3 text-xs">
+                                    <span
+                                      className={`inline-block rounded px-2 py-0.5 text-[11px] font-semibold ${
+                                        alreadySent
+                                          ? 'bg-emerald-50 text-[#006B47]'
+                                          : isFailed
+                                          ? 'bg-red-50 text-red-700'
+                                          : 'bg-amber-50 text-amber-800'
+                                      }`}
+                                    >
+                                      {alreadySent
+                                        ? 'Sent to BK'
+                                        : isFailed
+                                        ? 'Failed'
+                                        : 'Waiting Admin'}
+                                    </span>
+                                  </td>
+                                  <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
+                                    <select
+                                      value={order.status}
+                                      onChange={(e) =>
+                                        handleOrderStatusChange(
+                                          order.id,
+                                          e.target.value as OrderStatus
+                                        )
+                                      }
+                                      className="rounded-md border border-[#E4E7E5] bg-white px-2 py-1 text-xs font-medium cursor-pointer"
+                                    >
+                                      {ORDER_STATUSES.map((st) => (
+                                        <option key={st} value={st}>
+                                          {st}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </td>
+                                  <td
+                                    className="px-4 py-3 text-right"
+                                    onClick={(e) => e.stopPropagation()}
                                   >
-                                    {ORDER_STATUSES.map((st) => (
-                                      <option key={st} value={st}>
-                                        {st}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </td>
-                              </tr>
-                            ))}
+                                    {alreadySent ? (
+                                      <span className="font-mono text-[11px] text-[#00875A] font-medium">
+                                        ✓ Sent
+                                      </span>
+                                    ) : order.status === 'cancelled' ? (
+                                      <span className="text-[11px] text-[#525855]">Cancelled</span>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        disabled={dispatchingOrderId === order.id}
+                                        onClick={() => handleDispatchOrder(order.id)}
+                                        className="inline-flex items-center gap-1 rounded-md bg-[#00875A] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#006B47] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                                      >
+                                        <Send className="h-3 w-3" />
+                                        {dispatchingOrderId === order.id
+                                          ? 'Sending...'
+                                          : isFailed
+                                          ? 'Retry Send'
+                                          : 'Confirm & Send'}
+                                      </button>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>
@@ -941,11 +1094,35 @@ export const AdminPage: React.FC = () => {
                           </div>
                         </div>
 
-                        {selectedOrder.supplierOrderIds.length > 0 && (
-                          <p className="text-xs font-mono text-[#525855]">
-                            Business Koro Order IDs: {selectedOrder.supplierOrderIds.join(', ')}
-                          </p>
-                        )}
+                        <div className="border-t border-[#E4E7E5] pt-4 flex flex-wrap items-center justify-between gap-3">
+                          {selectedOrder.supplierOrderIds.length > 0 ? (
+                            <p className="text-xs font-mono text-[#006B47]">
+                              Business Koro Order IDs: {selectedOrder.supplierOrderIds.join(', ')}
+                            </p>
+                          ) : (
+                            <p className="text-xs text-[#525855]">
+                              Not sent to Business Koro yet. Verify customer by phone before sending.
+                            </p>
+                          )}
+
+                          {!(
+                            selectedOrder.supplierSyncStatus === 'dispatched' &&
+                            selectedOrder.supplierOrderIds.length > 0
+                          ) &&
+                            selectedOrder.status !== 'cancelled' && (
+                              <button
+                                type="button"
+                                disabled={dispatchingOrderId === selectedOrder.id}
+                                onClick={() => handleDispatchOrder(selectedOrder.id)}
+                                className="inline-flex items-center gap-2 rounded-lg bg-[#00875A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#006B47] disabled:opacity-50 cursor-pointer"
+                              >
+                                <Send className="h-3.5 w-3.5" />
+                                {dispatchingOrderId === selectedOrder.id
+                                  ? 'Sending to Business Koro...'
+                                  : 'Confirm & Send to Business Koro'}
+                              </button>
+                            )}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -957,7 +1134,7 @@ export const AdminPage: React.FC = () => {
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div>
                         <h1 className="text-xl sm:text-2xl font-bold text-[#0B0D0C]">
-                          Products &amp; Pricing
+                          Products &amp; Ordering
                         </h1>
                         <p className="text-xs text-[#525855] mt-0.5">
                           Supplier API Status:{' '}
@@ -966,16 +1143,65 @@ export const AdminPage: React.FC = () => {
                             : 'Waiting for BUSINESS_KORO_API_KEY in server secrets'}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={handleSyncSupplier}
-                        disabled={syncing}
-                        className="inline-flex items-center gap-2 rounded-lg bg-[#00875A] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#006B47] disabled:opacity-50 cursor-pointer whitespace-nowrap self-start"
-                      >
-                        <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
-                        {syncing ? 'Syncing...' : 'Sync from Business Koro'}
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handlePrioritizeFashionFirst}
+                          disabled={reorderingFashion || products.length === 0}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#0B0D0C] bg-white px-3.5 py-2.5 text-xs font-semibold text-[#0B0D0C] hover:bg-[#F8F9F8] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                        >
+                          <Sparkles className="h-3.5 w-3.5 text-[#00875A]" />
+                          {reorderingFashion ? 'Ordering...' : 'Prioritize Fashion First'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSyncSupplier}
+                          disabled={syncing}
+                          className="inline-flex items-center gap-2 rounded-lg bg-[#00875A] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#006B47] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                        >
+                          <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                          {syncing ? 'Syncing...' : 'Sync from Business Koro'}
+                        </button>
+                      </div>
                     </div>
+
+                    <div className="rounded-xl border border-[#E4E7E5] bg-white p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="relative flex-1 sm:max-w-xs">
+                        <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#525855]" />
+                        <input
+                          type="search"
+                          value={productQuery}
+                          onChange={(e) => setProductQuery(e.target.value)}
+                          placeholder="Search products or category..."
+                          className="w-full rounded-lg border border-[#E4E7E5] py-2 pl-8 pr-3 text-xs focus:border-[#00875A] focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(['all', 'featured', 'fashion'] as const).map((f) => (
+                          <button
+                            key={f}
+                            type="button"
+                            onClick={() => setProductFilter(f)}
+                            className={`rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                              productFilter === f
+                                ? 'bg-[#0B0D0C] text-white'
+                                : 'bg-[#F8F9F8] text-[#525855] border border-[#E4E7E5]'
+                            }`}
+                          >
+                            {f === 'all'
+                              ? `All (${products.length})`
+                              : f === 'featured'
+                              ? `Featured (${products.filter((p) => p.isFeatured).length})`
+                              : 'Fashion Items'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <p className="text-xs text-[#525855]">
+                      Tip: Toggle <strong>Feature</strong> to show items in the Homepage Featured Collection. Lower <strong>Order #</strong> (1, 2, 3...) puts products first everywhere.
+                    </p>
 
                     {products.length === 0 ? (
                       <div className="rounded-xl border border-[#E4E7E5] bg-white p-10 text-center space-y-2">
@@ -988,7 +1214,7 @@ export const AdminPage: React.FC = () => {
                       </div>
                     ) : (
                     <div className="space-y-4">
-                      {products.map((product) => {
+                      {filteredProducts.map((product) => {
                         const costPlusPack = product.costPrice + product.packagingCost;
                         const profit = product.sellingPrice - costPlusPack;
                         const belowMinimum =
@@ -1036,7 +1262,7 @@ export const AdminPage: React.FC = () => {
                               </div>
                             </div>
 
-                            <div className="flex flex-wrap items-center gap-3 shrink-0">
+                            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                               <div>
                                 <label className="block text-[11px] font-medium text-[#525855] mb-1">
                                   Selling Price (৳)
@@ -1051,15 +1277,16 @@ export const AdminPage: React.FC = () => {
                                       handleSaveProduct(product, { sellingPrice: val });
                                     }
                                   }}
-                                  className="w-28 rounded-lg border border-[#E4E7E5] px-2.5 py-1.5 text-xs font-mono tabular-nums focus:border-[#00875A] focus:outline-none"
+                                  className="w-24 rounded-lg border border-[#E4E7E5] px-2.5 py-1.5 text-xs font-mono tabular-nums focus:border-[#00875A] focus:outline-none"
                                 />
                               </div>
 
                               <div>
                                 <label className="block text-[11px] font-medium text-[#525855] mb-1">
-                                  Order
+                                  Order #
                                 </label>
                                 <input
+                                  key={`${product.id}-${product.displayOrder}`}
                                   type="number"
                                   min={1}
                                   defaultValue={product.displayOrder}
@@ -1069,9 +1296,29 @@ export const AdminPage: React.FC = () => {
                                       handleSaveProduct(product, { displayOrder: val });
                                     }
                                   }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      (e.target as HTMLInputElement).blur();
+                                    }
+                                  }}
                                   className="w-16 rounded-lg border border-[#E4E7E5] px-2.5 py-1.5 text-xs font-mono tabular-nums focus:border-[#00875A] focus:outline-none"
                                 />
                               </div>
+
+                              <button
+                                type="button"
+                                title="Pin to top (#1) and feature on Homepage"
+                                onClick={() =>
+                                  handleSaveProduct(product, {
+                                    displayOrder: 1,
+                                    isFeatured: true,
+                                  })
+                                }
+                                className="mt-4 inline-flex items-center gap-1 rounded-lg border border-[#E4E7E5] bg-[#F8F9F8] px-2.5 py-1.5 text-xs font-semibold text-[#0B0D0C] hover:border-[#00875A] cursor-pointer"
+                              >
+                                <ArrowUp className="h-3 w-3" />
+                                Pin #1
+                              </button>
 
                               <button
                                 type="button"
@@ -1418,7 +1665,7 @@ export const AdminPage: React.FC = () => {
                           }
                           className="rounded border-[#E4E7E5] text-[#00875A]"
                         />
-                        Auto-forward new orders to Business Koro API (when linked)
+                        Auto-forward new orders immediately to Business Koro API (keep OFF to review orders in Admin first)
                       </label>
 
                       <label className="flex items-center gap-2.5 text-sm font-medium text-[#0B0D0C] cursor-pointer">
@@ -1711,16 +1958,13 @@ export const AdminPage: React.FC = () => {
                         </div>
                       )}
 
-                      <div className="border-t border-[#E4E7E5] pt-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                        <div>
-                          <p className="text-sm font-semibold text-[#0B0D0C]">
-                            Install Admin PWA on Android / Desktop
-                          </p>
-                          <p className="text-xs text-[#525855] mt-0.5">
-                            Install Niventa Admin directly to your home screen for standalone app access and reliable push alerts.
-                          </p>
-                        </div>
-                        <PWAInstallButton variant="card" />
+                      <div className="border-t border-[#E4E7E5] pt-4">
+                        <p className="text-sm font-semibold text-[#0B0D0C]">
+                          Home Screen Installation
+                        </p>
+                        <p className="text-xs text-[#525855] mt-0.5">
+                          On Android Chrome or desktop, stay on <code className="font-mono">/admin</code> and tap your browser&rsquo;s 3-dot menu → <strong>Add to Home screen / Install app</strong> whenever you want standalone access.
+                        </p>
                       </div>
                     </div>
                   </div>
