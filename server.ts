@@ -1201,6 +1201,9 @@ async function startServer() {
       name: b.name !== undefined ? sanitizeText(b.name, 140) : cur.name,
       category: b.category !== undefined ? sanitizeText(b.category, 60) : cur.category,
       description: b.description !== undefined ? sanitizeText(b.description, 1500) : cur.description,
+      images: Array.isArray(b.images)
+        ? b.images.map((u: unknown) => sanitizeText(u, 500)).filter(Boolean)
+        : cur.images,
       sellingPrice: b.sellingPrice !== undefined ? Math.max(0, Number(b.sellingPrice)) : cur.sellingPrice,
       compareAtPrice:
         b.compareAtPrice !== undefined
@@ -1286,9 +1289,18 @@ async function startServer() {
 
         if (existingIdx >= 0) {
           const cur = store.products[existingIdx];
+          const incomingImages = Array.isArray(sp.images) ? (sp.images as string[]) : [];
+          const currentCover = cur.images[0];
+          const mergedImages =
+            incomingImages.length > 0
+              ? currentCover && incomingImages.includes(currentCover)
+                ? [currentCover, ...incomingImages.filter((u) => u !== currentCover)]
+                : incomingImages
+              : cur.images;
+
           store.products[existingIdx] = {
             ...cur,
-            images: Array.isArray(sp.images) && sp.images.length > 0 ? sp.images : cur.images,
+            images: mergedImages,
             inStock: sp.inStock !== undefined ? Boolean(sp.inStock) : true,
             variants: Array.isArray(sp.variants) ? sp.variants : cur.variants,
             costPrice: Number(sp.costPrice || 0),

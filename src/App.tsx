@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { StoreProvider } from './context/StoreContext';
 import { trackMetaPageView } from './lib/metaPixel';
@@ -48,6 +48,16 @@ class AppErrorBoundary extends React.Component<
     return this.props.children;
   }
 }
+
+const ScrollToTop: React.FC = () => {
+  const { pathname, search } = useLocation();
+
+  useLayoutEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+  }, [pathname, search]);
+
+  return null;
+};
 
 const AppShell: React.FC = () => {
   const location = useLocation();
@@ -103,6 +113,7 @@ export default function App() {
   return (
     <AppErrorBoundary>
       <BrowserRouter basename={basename}>
+        <ScrollToTop />
         <StoreProvider>
           <AppShell />
         </StoreProvider>

@@ -789,6 +789,7 @@ export async function adminUpdateProduct(
         ...(patch.name !== undefined ? { name: patch.name } : {}),
         ...(patch.category !== undefined ? { category: patch.category } : {}),
         ...(patch.description !== undefined ? { description: patch.description } : {}),
+        ...(patch.images !== undefined ? { images: patch.images } : {}),
         ...(patch.sellingPrice !== undefined ? { selling_price: patch.sellingPrice } : {}),
         ...(patch.compareAtPrice !== undefined ? { compare_at_price: patch.compareAtPrice } : {}),
         ...(patch.isPublished !== undefined ? { is_published: patch.isPublished } : {}),

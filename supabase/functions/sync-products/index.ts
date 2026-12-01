@@ -145,19 +145,20 @@ Deno.serve(async (req) => {
       supplier_product_id: string | null;
       selling_price: number;
       is_published: boolean;
+      images: string[] | null;
     }> = [];
 
     if (serviceClient) {
       const probe = await serviceClient
         .from('products')
-        .select('id, supplier_product_id, selling_price, is_published');
+        .select('id, supplier_product_id, selling_price, is_published, images');
       if (!probe.error && Array.isArray(probe.data)) {
         dbClient = serviceClient;
         existingRows = probe.data;
       } else {
         const adminProbe = await userClient
           .from('products')
-          .select('id, supplier_product_id, selling_price, is_published');
+          .select('id, supplier_product_id, selling_price, is_published, images');
         if (adminProbe.error) {
           return jsonResponse(
             {
@@ -171,7 +172,7 @@ Deno.serve(async (req) => {
     } else {
       const adminProbe = await userClient
         .from('products')
-        .select('id, supplier_product_id, selling_price, is_published');
+        .select('id, supplier_product_id, selling_price, is_published, images');
       if (adminProbe.error) {
         return jsonResponse({ error: `Products query failed: ${adminProbe.error.message}` }, 500);
       }
@@ -234,7 +235,7 @@ Deno.serve(async (req) => {
 
     const existingBySupplierId = new Map<
       string,
-      { id: string; selling_price: number; is_published: boolean }
+      { id: string; selling_price: number; is_published: boolean; images: string[] | null }
     >();
     for (const row of existingRows) {
       if (row.supplier_product_id) {
@@ -267,10 +268,19 @@ Deno.serve(async (req) => {
       const category = normalizeCategory(sp);
 
       if (existing) {
+        const currentCover =
+          Array.isArray(existing.images) && existing.images.length > 0 ? existing.images[0] : null;
+        const mergedImages =
+          images.length > 0
+            ? currentCover && images.includes(currentCover)
+              ? [currentCover, ...images.filter((u) => u !== currentCover)]
+              : images
+            : existing.images || [];
+
         const { error: updErr } = await dbClient
           .from('products')
           .update({
-            images,
+            images: mergedImages,
             in_stock: inStock,
             variants,
             last_synced_at: nowIso,

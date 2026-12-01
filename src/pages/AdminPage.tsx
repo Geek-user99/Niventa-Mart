@@ -1259,6 +1259,54 @@ export const AdminPage: React.FC = () => {
                                   %)
                                   {belowMinimum ? ' · Below supplier minimum price!' : ''}
                                 </p>
+                                {product.images.length > 1 && (
+                                  <div className="mt-2.5">
+                                    <p className="text-[11px] font-medium text-[#525855] mb-1.5">
+                                      Card Cover Photo (tap to select):
+                                    </p>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      {product.images.map((imgUrl, idx) => {
+                                        const isCover = idx === 0;
+                                        return (
+                                          <button
+                                            key={`${product.id}-img-${idx}`}
+                                            type="button"
+                                            title={
+                                              isCover
+                                                ? 'Current Product Card Cover'
+                                                : 'Set as Product Card Cover'
+                                            }
+                                            onClick={() => {
+                                              if (isCover) return;
+                                              const reordered = [
+                                                imgUrl,
+                                                ...product.images.filter((u) => u !== imgUrl),
+                                              ];
+                                              handleSaveProduct(product, { images: reordered });
+                                            }}
+                                            className={`relative h-10 w-10 rounded-md overflow-hidden border transition-all cursor-pointer ${
+                                              isCover
+                                                ? 'border-[#00875A] ring-2 ring-[#00875A]/30'
+                                                : 'border-[#E4E7E5] opacity-75 hover:opacity-100 hover:border-[#0B0D0C]'
+                                            }`}
+                                          >
+                                            <img
+                                              src={resolveAssetUrl(imgUrl)}
+                                              alt={`${product.name} ${idx + 1}`}
+                                              referrerPolicy="no-referrer"
+                                              className="h-full w-full object-cover"
+                                            />
+                                            {isCover && (
+                                              <span className="absolute inset-x-0 bottom-0 bg-[#00875A] text-[8px] font-bold uppercase tracking-wider text-white text-center leading-tight py-0.5">
+                                                Cover
+                                              </span>
+                                            )}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                )}
                               </div>
                             </div>
 

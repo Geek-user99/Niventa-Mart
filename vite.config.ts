@@ -19,7 +19,6 @@ export default defineConfig(() => {
         includeAssets: [
           'favicon-32x32.png',
           'apple-touch-icon.png',
-          'icon.svg',
           'sw-push.js',
         ],
         manifest: {
