@@ -6,7 +6,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const sitemapPath = path.join(rootDir, 'public', 'sitemap.xml');
 
-const SITE_URL = (process.env.SITE_URL || 'https://niventamart.xyz').replace(/\/+$/, '');
+const SITE_URL = (process.env.SITE_URL || 'https://www.niventamart.xyz').replace(/\/+$/, '');
 const SUPABASE_URL =
   process.env.VITE_SUPABASE_URL || 'https://crwfwfbvgwtytsrxgano.supabase.co';
 const SUPABASE_ANON_KEY =

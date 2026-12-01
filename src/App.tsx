@@ -1,7 +1,6 @@
-import React, { useLayoutEffect, useRef } from 'react';
+import React, { useLayoutEffect } from 'react';
 import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { StoreProvider } from './context/StoreContext';
-import { trackMetaPageView } from './lib/metaPixel';
 import { AnnouncementBar } from './components/AnnouncementBar';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
@@ -62,17 +61,6 @@ const ScrollToTop: React.FC = () => {
 const AppShell: React.FC = () => {
   const location = useLocation();
   const isAdminRoute = location.pathname.startsWith('/admin');
-  const isFirstNavigation = useRef(true);
-
-  useLayoutEffect(() => {
-    if (isFirstNavigation.current) {
-      isFirstNavigation.current = false;
-      return;
-    }
-    if (!isAdminRoute) {
-      trackMetaPageView();
-    }
-  }, [location.pathname, location.search, isAdminRoute]);
 
   if (isAdminRoute) {
     return (

@@ -6,7 +6,6 @@ declare global {
       push?: (...args: unknown[]) => void;
       loaded?: boolean;
       version?: string;
-      disablePushState?: boolean;
     };
     _fbq?: unknown;
   }
@@ -14,11 +13,15 @@ declare global {
 
 export const META_PIXEL_ID = '1153915417122926';
 
+// Meta Pixel's client-side validator (fbevents.js) does not include BDT in its
+// fixed currency allowlist and flags currency:'BDT' as INVALID_PARAM on Purchase.
+// Convert BDT values to USD cleanly while preserving the exact BDT figure in value_bdt.
+const BDT_TO_USD_RATE = 120;
+
 function ensureFbq(): NonNullable<Window['fbq']> | null {
   if (typeof window === 'undefined') return null;
 
   if (typeof window.fbq === 'function') {
-    window.fbq.disablePushState = true;
     return window.fbq;
   }
 
@@ -36,7 +39,6 @@ function ensureFbq(): NonNullable<Window['fbq']> | null {
     n.push = n;
     n.loaded = true;
     n.version = '2.0';
-    n.disablePushState = true;
     n.queue = [];
     f.fbq = n;
 
@@ -62,10 +64,16 @@ function ensureFbq(): NonNullable<Window['fbq']> | null {
   }
 }
 
-function toSafeNumber(value: unknown, fallback = 0): number {
+function toSafeBdt(value: unknown): number {
   const num = Number(value);
-  if (!Number.isFinite(num) || num < 0) return fallback;
+  if (!Number.isFinite(num) || num < 0) return 0;
   return Math.round(num * 100) / 100;
+}
+
+function toUsdValue(bdtAmount: unknown): number {
+  const bdt = toSafeBdt(bdtAmount);
+  if (bdt <= 0) return 0;
+  return Math.max(0.01, Math.round((bdt / BDT_TO_USD_RATE) * 100) / 100);
 }
 
 function callFbq(
@@ -99,21 +107,23 @@ export function trackMetaViewContent(product: {
   category: string;
   sellingPrice: number;
 }) {
-  const price = toSafeNumber(product.sellingPrice);
+  const bdt = toSafeBdt(product.sellingPrice);
+  const usd = toUsdValue(bdt);
   callFbq('ViewContent', {
     content_ids: [String(product.id)],
     contents: [
       {
         id: String(product.id),
         quantity: 1,
-        item_price: price,
+        item_price: usd,
       },
     ],
     content_name: product.name,
     content_category: product.category,
     content_type: 'product',
-    value: price,
-    currency: 'BDT',
+    value: usd,
+    currency: 'USD',
+    value_bdt: bdt,
   });
 }
 
@@ -124,47 +134,51 @@ export function trackMetaAddToCart(item: {
   quantity: number;
 }) {
   const qty = Math.max(1, Math.round(Number(item.quantity) || 1));
-  const unitPrice = toSafeNumber(item.unitPrice);
+  const unitUsd = toUsdValue(item.unitPrice);
+  const totalBdt = toSafeBdt(Number(item.unitPrice) * qty);
   callFbq('AddToCart', {
     content_ids: [String(item.productId)],
     contents: [
       {
         id: String(item.productId),
         quantity: qty,
-        item_price: unitPrice,
+        item_price: unitUsd,
       },
     ],
     content_name: item.name,
     content_type: 'product',
     num_items: qty,
-    value: toSafeNumber(unitPrice * qty),
-    currency: 'BDT',
+    value: toUsdValue(totalBdt),
+    currency: 'USD',
+    value_bdt: totalBdt,
   });
 }
 
 export function trackMetaInitiateCheckout(
   items: Array<{ productId: string; quantity: number; unitPrice?: number }>,
-  totalValue: number
+  totalValueBdt: number
 ) {
   if (!items || items.length === 0) return;
   const contentIds = Array.from(new Set(items.map((i) => String(i.productId))));
   const contents = items.map((i) => ({
     id: String(i.productId),
     quantity: Math.max(1, Math.round(Number(i.quantity) || 1)),
-    ...(i.unitPrice !== undefined ? { item_price: toSafeNumber(i.unitPrice) } : {}),
+    ...(i.unitPrice !== undefined ? { item_price: toUsdValue(i.unitPrice) } : {}),
   }));
   const numItems = items.reduce(
     (sum, i) => sum + Math.max(1, Math.round(Number(i.quantity) || 1)),
     0
   );
+  const bdt = toSafeBdt(totalValueBdt);
 
   callFbq('InitiateCheckout', {
     content_ids: contentIds,
     contents,
     num_items: numItems,
     content_type: 'product',
-    value: toSafeNumber(totalValue),
-    currency: 'BDT',
+    value: toUsdValue(bdt),
+    currency: 'USD',
+    value_bdt: bdt,
   });
 }
 
@@ -187,12 +201,12 @@ export function trackMetaPurchase(
     ? cartItems.map((i) => ({
         id: String(i.productId),
         quantity: Math.max(1, Math.round(Number(i.quantity) || 1)),
-        item_price: toSafeNumber(i.unitPrice),
+        item_price: toUsdValue(i.unitPrice),
       }))
     : order.items.map((i) => ({
         id: String(i.productName || 'item'),
         quantity: Math.max(1, Math.round(Number(i.quantity) || 1)),
-        ...(i.unitPrice !== undefined ? { item_price: toSafeNumber(i.unitPrice) } : {}),
+        ...(i.unitPrice !== undefined ? { item_price: toUsdValue(i.unitPrice) } : {}),
       }));
 
   const numItems = hasCartItems
@@ -202,6 +216,8 @@ export function trackMetaPurchase(
         0
       );
 
+  const bdt = toSafeBdt(order.totalAmount);
+
   callFbq(
     'Purchase',
     {
@@ -210,8 +226,9 @@ export function trackMetaPurchase(
       contents,
       content_type: 'product',
       num_items: numItems,
-      value: toSafeNumber(order.totalAmount),
-      currency: 'BDT',
+      value: toUsdValue(bdt),
+      currency: 'USD',
+      value_bdt: bdt,
     },
     { eventID: order.orderNumber }
   );

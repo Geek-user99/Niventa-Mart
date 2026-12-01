@@ -2073,7 +2073,7 @@ export const AdminPage: React.FC = () => {
                               rel="noreferrer"
                               className="font-mono text-[#00875A] underline"
                             >
-                              https://niventamart.xyz/sitemap.xml
+                              https://www.niventamart.xyz/sitemap.xml
                             </a>{' '}
                             and refreshes it on every build. You can also download an up-to-date copy of all currently published products below.
                           </p>
@@ -2081,7 +2081,7 @@ export const AdminPage: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => {
-                            const origin = 'https://niventamart.xyz';
+                            const origin = 'https://www.niventamart.xyz';
                             const today = new Date().toISOString().slice(0, 10);
                             const escapeXml = (s: string) =>
                               s
