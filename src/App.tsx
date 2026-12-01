@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef } from 'react';
+import React, { useLayoutEffect, useRef } from 'react';
 import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { StoreProvider } from './context/StoreContext';
 import { trackMetaPageView } from './lib/metaPixel';
@@ -64,7 +64,7 @@ const AppShell: React.FC = () => {
   const isAdminRoute = location.pathname.startsWith('/admin');
   const isFirstNavigation = useRef(true);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (isFirstNavigation.current) {
       isFirstNavigation.current = false;
       return;

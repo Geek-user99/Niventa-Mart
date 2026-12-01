@@ -5,6 +5,7 @@ import {
   Bell,
   BellOff,
   Check,
+  Download,
   ExternalLink,
   LayoutDashboard,
   Lock,
@@ -2056,6 +2057,84 @@ export const AdminPage: React.FC = () => {
                       <p>
                         Then add a <code className="font-mono text-[#0B0D0C]">CNAME</code> record for <code className="font-mono text-[#0B0D0C]">www</code> pointing to <code className="font-mono text-[#0B0D0C]">&lt;your-github-username&gt;.github.io</code> and enable <strong>Enforce HTTPS</strong> in GitHub Repository Settings → Pages.
                       </p>
+                    </div>
+
+                    <div className="rounded-xl border border-[#E4E7E5] bg-white p-6 space-y-3 text-xs text-[#525855]">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                          <h2 className="text-base font-semibold text-[#0B0D0C]">
+                            3. Live Sitemap for Google Search Console
+                          </h2>
+                          <p className="mt-1">
+                            Your storefront automatically exposes{' '}
+                            <a
+                              href="/sitemap.xml"
+                              target="_blank"
+                              rel="noreferrer"
+                              className="font-mono text-[#00875A] underline"
+                            >
+                              https://niventamart.xyz/sitemap.xml
+                            </a>{' '}
+                            and refreshes it on every build. You can also download an up-to-date copy of all currently published products below.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const origin = 'https://niventamart.xyz';
+                            const today = new Date().toISOString().slice(0, 10);
+                            const escapeXml = (s: string) =>
+                              s
+                                .replace(/&/g, '&amp;')
+                                .replace(/</g, '&lt;')
+                                .replace(/>/g, '&gt;')
+                                .replace(/"/g, '&quot;')
+                                .replace(/'/g, '&apos;');
+                            const liveProducts = products.filter((p) => p.isPublished && p.slug);
+                            const cats = Array.from(
+                              new Set(liveProducts.map((p) => p.category.trim()).filter(Boolean))
+                            );
+                            const urls = [
+                              { loc: `${origin}/`, lastmod: today, changefreq: 'daily', priority: '1.0' },
+                              { loc: `${origin}/shop`, lastmod: today, changefreq: 'daily', priority: '0.9' },
+                              { loc: `${origin}/categories`, lastmod: today, changefreq: 'weekly', priority: '0.8' },
+                              { loc: `${origin}/track-order`, lastmod: today, changefreq: 'monthly', priority: '0.5' },
+                              ...cats.map((c) => ({
+                                loc: `${origin}/shop?category=${encodeURIComponent(c)}`,
+                                lastmod: today,
+                                changefreq: 'weekly',
+                                priority: '0.8',
+                              })),
+                              ...liveProducts.map((p) => ({
+                                loc: `${origin}/product/${encodeURIComponent(p.slug)}`,
+                                lastmod: today,
+                                changefreq: 'weekly',
+                                priority: '0.8',
+                              })),
+                            ];
+                            const xml =
+                              '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' +
+                              urls
+                                .map(
+                                  (u) =>
+                                    `  <url>\n    <loc>${escapeXml(u.loc)}</loc>\n    <lastmod>${u.lastmod}</lastmod>\n    <changefreq>${u.changefreq}</changefreq>\n    <priority>${u.priority}</priority>\n  </url>`
+                                )
+                                .join('\n') +
+                              '\n</urlset>\n';
+                            const blob = new Blob([xml], { type: 'application/xml' });
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement('a');
+                            a.href = url;
+                            a.download = 'sitemap.xml';
+                            a.click();
+                            URL.revokeObjectURL(url);
+                          }}
+                          className="inline-flex items-center gap-2 rounded-lg bg-[#0B0D0C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#00875A] cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          Download sitemap.xml ({products.filter((p) => p.isPublished).length} products)
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}

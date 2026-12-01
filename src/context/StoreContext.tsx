@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { fetchStorefrontBootstrap } from '../lib/api';
 import { trackMetaAddToCart } from '../lib/metaPixel';
 import type { Banner, CartItem, CustomerReview, Product, SiteSettings } from '../types/store';
@@ -107,7 +107,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     refreshStorefront();
   }, [refreshStorefront]);
 
+  const cartRef = useRef<CartItem[]>(cart);
+
   useEffect(() => {
+    cartRef.current = cart;
     try {
       localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
     } catch {
@@ -144,6 +147,19 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const updateCartQty = useCallback(
     (productId: string, color: string | null, size: string | null, qty: number) => {
+      const existing = cartRef.current.find(
+        (c) => c.productId === productId && c.selectedColor === color && c.selectedSize === size
+      );
+      const clampedQty = Math.min(10, qty);
+      if (existing && clampedQty > existing.quantity) {
+        trackMetaAddToCart({
+          productId: existing.productId,
+          name: existing.name,
+          unitPrice: existing.unitPrice,
+          quantity: clampedQty - existing.quantity,
+        });
+      }
+
       if (qty <= 0) {
         setCart((prev) =>
           prev.filter(
@@ -156,7 +172,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setCart((prev) =>
         prev.map((c) =>
           c.productId === productId && c.selectedColor === color && c.selectedSize === size
-            ? { ...c, quantity: Math.min(10, qty) }
+            ? { ...c, quantity: clampedQty }
             : c
         )
       );

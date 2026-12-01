@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Menu, Search, ShoppingBag, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { resolveAssetUrl } from '../lib/assets';
+import { trackMetaSearch } from '../lib/metaPixel';
 
 export const Header: React.FC = () => {
   const { cartCount, setIsCartOpen, isSearchOpen, setIsSearchOpen, products } = useStore();
@@ -21,6 +22,9 @@ export const Header: React.FC = () => {
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const q = searchQuery.trim();
+    if (q) {
+      trackMetaSearch(q);
+    }
     setIsSearchOpen(false);
     setMobileMenuOpen(false);
     navigate(q ? `/shop?q=${encodeURIComponent(q)}` : '/shop');

@@ -146,7 +146,11 @@ export const CheckoutPage: React.FC = () => {
 
   const initiatedCheckoutRef = useRef(false);
   useEffect(() => {
-    if (cart.length > 0 && !confirmation && !initiatedCheckoutRef.current) {
+    if (cart.length === 0) {
+      initiatedCheckoutRef.current = false;
+      return;
+    }
+    if (!confirmation && !initiatedCheckoutRef.current) {
       initiatedCheckoutRef.current = true;
       trackMetaInitiateCheckout(cart, totalPayable);
     }
@@ -202,6 +206,7 @@ export const CheckoutPage: React.FC = () => {
     setError(null);
 
     try {
+      const orderedCart = cart.map((item) => ({ ...item }));
       const order = await submitOrder({
         customerName: customerName.trim(),
         customerPhone: customerPhone.trim(),
@@ -211,7 +216,7 @@ export const CheckoutPage: React.FC = () => {
         customerAddress: customerAddress.trim(),
         customerNote: customerNote.trim(),
         couponCode: activeCouponValid ? activeCouponValid.code : null,
-        items: cart.map((item) => ({
+        items: orderedCart.map((item) => ({
           productId: item.productId,
           selectedColor: item.selectedColor,
           selectedSize: item.selectedSize,
@@ -219,7 +224,7 @@ export const CheckoutPage: React.FC = () => {
         })),
       });
       setConfirmation(order);
-      trackMetaPurchase(order);
+      trackMetaPurchase(order, orderedCart);
       clearCart();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to complete your order.');
